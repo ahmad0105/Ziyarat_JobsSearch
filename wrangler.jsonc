@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ziyarat",
+  "account_id": "9c6812959217382847f43d948b70b038",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-21",
   "compatibility_flags": ["nodejs_compat"],
@@ -18,7 +19,7 @@
     {
       "binding": "DB",
       "database_name": "ziyarat-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "514fae61-9722-444d-b1b6-ed427f7b5a5c",
       "migrations_dir": "migrations"
     }
   ],
