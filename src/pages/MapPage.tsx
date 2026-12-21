@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   ExternalLink,
-  KeyRound,
   LocateFixed,
   MapPin,
   Navigation,
   Phone,
   RefreshCw,
-  Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -57,20 +55,11 @@ interface GWindow extends Window {
   };
 }
 
-const STORAGE_KEY = 'ziyarat_gmaps_key';
 const JEDDAH_CENTER = { lat: 21.5433, lng: 39.1728 };
 
 function getEnvMapsKey(): string {
   const env = (import.meta as { env?: Record<string, string | undefined> }).env;
   return (env?.VITE_GOOGLE_MAPS_API_KEY ?? '').trim();
-}
-
-function getSavedMapsKey(): string {
-  try {
-    return (localStorage.getItem(STORAGE_KEY) ?? '').trim();
-  } catch {
-    return '';
-  }
 }
 
 let activeScriptKey = '';
@@ -153,12 +142,7 @@ function clusterCompanies(companies: Company[], zoom: number): ClusterBucket[] {
 }
 
 export function MapPage({ onOpenCompany }: MapPageProps) {
-  const envKey = getEnvMapsKey();
-  const [localKey, setLocalKey] = useState<string>(() => getSavedMapsKey());
-  const [keyInput, setKeyInput] = useState<string>(() => getSavedMapsKey());
-  const [showKeyConfig, setShowKeyConfig] = useState(false);
-
-  const effectiveKey = envKey || localKey;
+  const effectiveKey = getEnvMapsKey();
 
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
@@ -360,30 +344,6 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
     }
   }, [mapsReady, filtered, zoomLevel, selected]);
 
-  const handleSaveKey = () => {
-    const trimmed = keyInput.trim();
-    if (!trimmed) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, trimmed);
-    } catch {
-      // ignore storage errors
-    }
-    setLocalKey(trimmed);
-    setShowKeyConfig(false);
-  };
-
-  const handleClearKey = () => {
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-    setLocalKey('');
-    setKeyInput('');
-    setMapsReady(false);
-    setMapsError(null);
-  };
-
   const handleLocateMe = () => {
     setGeoError(null);
     if (!navigator.geolocation) {
@@ -433,14 +393,6 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
           </button>
           <button
             type="button"
-            onClick={() => setShowKeyConfig((v) => !v)}
-            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5"
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>مفتاح الخريطة</span>
-          </button>
-          <button
-            type="button"
             onClick={fetchGeocodedCompanies}
             aria-label="تحديث"
             className="touch-target w-11 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-center"
@@ -449,52 +401,6 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
           </button>
         </div>
       </div>
-
-      {/* Inline API Key Manager (when toggled or no key configured) */}
-      {showKeyConfig && (
-        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-sm">مفتاح Google Maps JS API (محلي في المتصفح)</h3>
-            <button type="button" onClick={() => setShowKeyConfig(false)} className="touch-target flex items-center justify-center rounded-xl">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          {envKey ? (
-            <p className="text-xs text-emerald-700 dark:text-emerald-400">
-              يتم استخدام المفتاح المعيّن في متغير البيئة <code dir="ltr">VITE_GOOGLE_MAPS_API_KEY</code>.
-            </p>
-          ) : (
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                dir="ltr"
-                type="password"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="AIzaSy..."
-                className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <button
-                type="button"
-                onClick={handleSaveKey}
-                disabled={!keyInput.trim()}
-                className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium disabled:opacity-50"
-              >
-                حفظ المفتاح
-              </button>
-              {localKey && (
-                <button
-                  type="button"
-                  onClick={handleClearKey}
-                  className="touch-target px-3.5 rounded-xl border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-sm font-medium inline-flex items-center justify-center gap-1"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>مسح</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Filter Strip: Class (A / B / الكل) + Pipeline Status */}
       <div className="flex flex-wrap items-center gap-2">
@@ -576,17 +482,8 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
       {effectiveKey ? (
         <div className="space-y-3">
           {mapsError && (
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-sm flex flex-wrap items-center justify-between gap-2">
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-sm">
               <span>{mapsError}</span>
-              {!envKey && (
-                <button
-                  type="button"
-                  onClick={handleClearKey}
-                  className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-medium"
-                >
-                  تغيير المفتاح
-                </button>
-              )}
             </div>
           )}
 
@@ -680,38 +577,16 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Setup Guide Card */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
-                <MapPin className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="font-bold text-base">تفعيل خريطة Google التفاعلية</h3>
-                <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                  لم يتم ضبط مفتاح <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">VITE_GOOGLE_MAPS_API_KEY</code> بعد.
-                  يمكنك لصق مفتاح Google Maps JavaScript API أدناه لحفظه محلياً في المتصفح والتجربة فوراً دون إعادة البناء، أو إضافته إلى ملف <code dir="ltr">.env</code>.
-                </p>
-              </div>
+          {/* Fallback notice when env key is missing */}
+          <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
             </div>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                dir="ltr"
-                type="password"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="AIzaSy... (Google Maps JavaScript API Key)"
-                className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <button
-                type="button"
-                onClick={handleSaveKey}
-                disabled={!keyInput.trim()}
-                className="touch-target px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium disabled:opacity-50"
-              >
-                حفظ وتفعيل الخريطة
-              </button>
+            <div className="space-y-1">
+              <h3 className="font-bold text-sm">خريطة Google غير مفعلة</h3>
+              <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+                للتفعيل، أضف <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">VITE_GOOGLE_MAPS_API_KEY</code> في ملف <code dir="ltr">.env</code> ثم أعد البناء والنشر.
+              </p>
             </div>
           </div>
 
