@@ -551,9 +551,23 @@ companiesRouter.get('/:id', async (c) => {
   const company = compRes.results[0] as Company | undefined;
   if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
 
+  const contacts = contactsRes.results as CompanyContact[];
+  const phones = contacts.filter((x) => x.contact_type === 'phone');
+  const emails = contacts.filter((x) => x.contact_type === 'email');
+  const mobileFirst = phones.find((p) => p.phone_type === 'mobile') ?? phones[0];
+  const phoneTypes = Array.from(
+    new Set(phones.map((p) => p.phone_type).filter((t): t is PhoneType => Boolean(t)))
+  );
+
   return c.json({
-    company,
-    contacts: contactsRes.results,
+    company: {
+      ...company,
+      primary_phone: mobileFirst?.value ?? null,
+      primary_phone_type: mobileFirst?.phone_type ?? null,
+      primary_email: emails[0]?.value ?? null,
+      phone_types: phoneTypes,
+    },
+    contacts,
     calls: callsRes.results,
     visits: visitsRes.results,
     messages: msgsRes.results,

@@ -14,6 +14,7 @@ import {
 import { apiFetch } from '../lib/api';
 import type { Company, PipelineStatus } from '../../shared/types';
 import {
+  JEDDAH_DISTRICTS,
   PHONE_TYPE_LABELS,
   PIPELINE_LABELS,
   haversineKm,
@@ -166,6 +167,8 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   // Filters
   const [clsFilter, setClsFilter] = useState<'active' | 'A' | 'B'>('active');
   const [statusFilter, setStatusFilter] = useState<'' | PipelineStatus>('');
+  const [districtFilter, setDistrictFilter] = useState('');
+  const districtSelectRef = useRef<HTMLSelectElement>(null);
 
   // Selected company on map
   const [selected, setSelected] = useState<Company | null>(null);
@@ -173,6 +176,7 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   // User location for sorting nearest companies in fallback or centering map
   const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
 
   // Google Map state
   const mapElRef = useRef<HTMLDivElement>(null);
@@ -216,9 +220,10 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
       if (clsFilter === 'A' && c.company_class !== 'A') return false;
       if (clsFilter === 'B' && c.company_class !== 'B') return false;
       if (statusFilter && c.pipeline_status !== statusFilter) return false;
+      if (districtFilter && c.district !== districtFilter) return false;
       return true;
     });
-  }, [companies, clsFilter, statusFilter]);
+  }, [companies, clsFilter, statusFilter, districtFilter]);
 
   const nearestList = useMemo(() => {
     const origin = userPos ?? JEDDAH_CENTER;
@@ -380,7 +385,12 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   };
 
   const handleLocateMe = () => {
-    if (!navigator.geolocation) return;
+    setGeoError(null);
+    if (!navigator.geolocation) {
+      setGeoError('تم رفض صلاحية الموقع — يمكنك اختيار الحي من الفلتر');
+      districtSelectRef.current?.focus();
+      return;
+    }
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -394,6 +404,8 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
       },
       () => {
         setGeoLoading(false);
+        setGeoError('تم رفض صلاحية الموقع — يمكنك اختيار الحي من الفلتر');
+        districtSelectRef.current?.focus();
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -518,7 +530,41 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
             <option key={k} value={k}>{v}</option>
           ))}
         </select>
+
+        <select
+          ref={districtSelectRef}
+          aria-label="تصفية حسب الحي"
+          value={districtFilter}
+          onChange={(e) => {
+            setDistrictFilter(e.target.value);
+            if (e.target.value) setGeoError(null);
+          }}
+          className={`h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border text-xs sm:text-sm font-medium ${
+            geoError
+              ? 'border-amber-500 ring-2 ring-amber-400/50'
+              : 'border-stone-200 dark:border-stone-800'
+          }`}
+        >
+          <option value="">كل الأحياء</option>
+          {JEDDAH_DISTRICTS.map((d) => (
+            <option key={d} value={d}>{d}</option>
+          ))}
+        </select>
       </div>
+
+      {geoError && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+          <span>{geoError}</span>
+          <button
+            type="button"
+            onClick={() => setGeoError(null)}
+            aria-label="إغلاق التنبيه"
+            className="p-1 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/40"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">

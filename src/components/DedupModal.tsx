@@ -113,6 +113,16 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
   const handleMerge = async (pair: NormalizedPair) => {
     const keepId = keepChoice[pair.key] || pair.a.id;
     const mergeId = keepId === pair.a.id ? pair.b.id : pair.a.id;
+    const keepCompany = keepId === pair.a.id ? pair.a : pair.b;
+    const mergeCompany = keepId === pair.a.id ? pair.b : pair.a;
+
+    if (
+      !window.confirm(
+        `تأكيد دمج «${mergeCompany.name_display}» داخل «${keepCompany.name_display}»؟ سيتم نقل جهات الاتصال والسجل ولا يمكن التراجع.`
+      )
+    ) {
+      return;
+    }
 
     setMergingKey(pair.key);
     setError(null);

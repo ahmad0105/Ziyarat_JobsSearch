@@ -3,7 +3,7 @@ import { apiFetch } from './api';
 
 const STORAGE_KEY = 'ziyarat_offline_queue_v1';
 
-export type QueueableMethod = 'POST' | 'PATCH';
+export type QueueableMethod = 'POST' | 'PATCH' | 'PUT';
 
 export interface OfflineAction {
   id: string;
@@ -215,7 +215,7 @@ export async function apiFetchWithOfflineQueue<T>(
 ): Promise<T | QueuedMutationResult> {
   const method = (init?.method ?? 'GET').toUpperCase();
   const isQueueable =
-    (method === 'POST' || method === 'PATCH') && !(init?.body instanceof FormData);
+    (method === 'POST' || method === 'PATCH' || method === 'PUT') && !(init?.body instanceof FormData);
 
   if (!isQueueable) {
     return apiFetch<T>(url, init);

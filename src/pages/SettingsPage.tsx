@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, Save, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type { FilterKeywordsConfig, UserProfile } from '../../shared/types';
 
 interface SettingsResponse {
@@ -21,12 +22,14 @@ export function SettingsPage() {
   const [keywordsText, setKeywordsText] = useState({ strong: '', weak: '', exclude: '' });
   const [usage, setUsage] = useState<{ day: string; sku: string; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
+      setLoadError(null);
       try {
         const res = await apiFetch<SettingsResponse>('/api/settings');
         setProfile(res.profile);
@@ -36,6 +39,8 @@ export function SettingsPage() {
           exclude: res.filter_keywords.exclude.join(', '),
         });
         setUsage(res.api_usage);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : 'تعذر تحميل الإعدادات');
       } finally {
         setLoading(false);
       }
@@ -47,8 +52,9 @@ export function SettingsPage() {
     setMsg(null);
     try {
       const splitList = (s: string) => s.split(/[,،\n]/).map((x) => x.trim()).filter(Boolean);
-      await apiFetch('/api/settings', {
+      const res = await apiFetchWithOfflineQueue('/api/settings', {
         method: 'PUT',
+        offlineLabel: 'حفظ الإعدادات',
         body: JSON.stringify({
           profile,
           filter_keywords: {
@@ -58,8 +64,13 @@ export function SettingsPage() {
           },
         }),
       });
-      setMsg('تم حفظ الإعدادات بنجاح ✓');
-      setTimeout(() => setMsg(null), 2500);
+      if (isQueuedResult(res)) {
+        setMsg('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال');
+        setTimeout(() => setMsg(null), 4000);
+      } else {
+        setMsg('تم حفظ الإعدادات بنجاح ✓');
+        setTimeout(() => setMsg(null), 2500);
+      }
     } catch (err) {
       setMsg(err instanceof Error ? err.message : 'فشل الحفظ');
     } finally {
@@ -111,6 +122,12 @@ export function SettingsPage() {
           <span>{saving ? 'جارٍ الحفظ...' : 'حفظ'}</span>
         </button>
       </div>
+
+      {loadError && (
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
+          {loadError}
+        </div>
+      )}
 
       {msg && (
         <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-sm">

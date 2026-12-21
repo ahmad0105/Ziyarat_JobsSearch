@@ -65,32 +65,36 @@ export function clearDraft(key: string): void {
 // --- Client-side photo compression under 200KB for visit photos ---
 export async function compressPhotoUnder200KB(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
-  const maxDim = 1024;
-  let w = bitmap.width;
-  let h = bitmap.height;
-  if (w > maxDim || h > maxDim) {
-    const scale = maxDim / Math.max(w, h);
-    w = Math.round(w * scale);
-    h = Math.round(h * scale);
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(bitmap, 0, 0, w, h);
-  bitmap.close();
-
-  for (const quality of [0.75, 0.6, 0.45, 0.3]) {
-    const dataUrl = canvas.toDataURL('image/jpeg', quality);
-    if (dataUrl.length <= 260_000) {
-      return dataUrl;
+  try {
+    const maxDim = 1024;
+    let w = bitmap.width;
+    let h = bitmap.height;
+    if (w > maxDim || h > maxDim) {
+      const scale = maxDim / Math.max(w, h);
+      w = Math.round(w * scale);
+      h = Math.round(h * scale);
     }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0, w, h);
+
+    for (const quality of [0.75, 0.6, 0.45, 0.3]) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= 260_000) {
+        return dataUrl;
+      }
+    }
+    // Fallback smaller resize (redraw bitmap after resizing canvas)
+    canvas.width = Math.round(w * 0.6);
+    canvas.height = Math.round(h * 0.6);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.45);
+  } finally {
+    bitmap.close();
   }
-  // Fallback smaller resize
-  canvas.width = Math.round(w * 0.6);
-  canvas.height = Math.round(h * 0.6);
-  return canvas.toDataURL('image/jpeg', 0.45);
 }
 
 // --- RFC-4180 compliant CSV parser (handles quoted commas & newlines) ---

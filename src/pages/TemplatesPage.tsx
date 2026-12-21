@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type { MessageTemplate, TemplateStage } from '../../shared/types';
 
 const STAGE_LABELS: Record<TemplateStage, string> = {
@@ -16,6 +17,7 @@ export function TemplatesPage() {
   const [editing, setEditing] = useState<Partial<MessageTemplate> | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -37,14 +39,26 @@ export function TemplatesPage() {
     if (!editing?.title?.trim() || !editing?.body?.trim()) return;
     setSaving(true);
     setError(null);
+    setNotice(null);
     try {
-      if (editing.id) {
-        await apiFetch(`/api/templates/${editing.id}`, { method: 'PUT', body: JSON.stringify(editing) });
-      } else {
-        await apiFetch('/api/templates', { method: 'POST', body: JSON.stringify(editing) });
-      }
+      const res = editing.id
+        ? await apiFetchWithOfflineQueue(`/api/templates/${editing.id}`, {
+            method: 'PUT',
+            offlineLabel: 'تحديث قالب رسالة',
+            body: JSON.stringify(editing),
+          })
+        : await apiFetchWithOfflineQueue('/api/templates', {
+            method: 'POST',
+            offlineLabel: 'إنشاء قالب رسالة',
+            body: JSON.stringify(editing),
+          });
       setEditing(null);
-      await load();
+      if (isQueuedResult(res)) {
+        setNotice('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال');
+        setTimeout(() => setNotice(null), 4000);
+      } else {
+        await load();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر حفظ القالب');
     } finally {
@@ -81,6 +95,12 @@ export function TemplatesPage() {
           <span>قالب جديد</span>
         </button>
       </div>
+
+      {notice && (
+        <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 text-teal-800 dark:text-teal-300 text-sm">
+          {notice}
+        </div>
+      )}
 
       {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-sm">{error}</div>}
 

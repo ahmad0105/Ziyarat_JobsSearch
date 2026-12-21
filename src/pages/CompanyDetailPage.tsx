@@ -25,6 +25,7 @@ import {
   loadDraft,
   saveDraft,
 } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type {
   CallOutcome,
   CallRecord,
@@ -120,9 +121,9 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const [outBody, setOutBody] = useState('');
   const [outMissing, setOutMissing] = useState<string[]>([]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, durationMs = 3000) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2500);
+    setTimeout(() => setToast(null), durationMs);
   };
 
   const loadAll = async () => {
@@ -190,12 +191,18 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   const patchCompany = async (patch: Record<string, unknown>, msg?: string) => {
     try {
-      const res = await apiFetch<{ company: Company }>(`/api/companies/${companyId}`, {
+      const res = await apiFetchWithOfflineQueue<{ company: Company }>(`/api/companies/${companyId}`, {
         method: 'PATCH',
+        offlineLabel: 'تحديث بيانات الشركة',
         body: JSON.stringify(patch),
       });
-      setData((prev) => (prev ? { ...prev, company: res.company } : prev));
-      if (msg) showToast(msg);
+      if (isQueuedResult(res)) {
+        setData((prev) => (prev ? { ...prev, company: { ...prev.company, ...patch } as Company } : prev));
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+      } else {
+        setData((prev) => (prev ? { ...prev, company: res.company } : prev));
+        if (msg) showToast(msg);
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'فشل التحديث');
     }
@@ -224,14 +231,19 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   const handleAddContact = async () => {
     try {
-      await apiFetch(`/api/companies/${companyId}/contacts`, {
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/contacts`, {
         method: 'POST',
+        offlineLabel: 'إضافة جهة اتصال',
         body: JSON.stringify(ctForm),
       });
       setCtForm({ contact_type: 'phone', value: '', owner_name: '', owner_role: '', whatsapp_consent: false });
       setShowAddContact(false);
-      await loadAll();
-      showToast('تمت إضافة جهة الاتصال ✓');
+      if (isQueuedResult(res)) {
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+      } else {
+        await loadAll();
+        showToast('تمت إضافة جهة الاتصال ✓');
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'فشل إضافة جهة الاتصال');
     }
@@ -239,14 +251,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   const handleDeleteContact = async (contactId: string) => {
     if (!confirm('حذف جهة الاتصال هذه؟')) return;
-    await apiFetch(`/api/companies/${companyId}/contacts/${contactId}`, { method: 'DELETE' });
-    await loadAll();
+    try {
+      await apiFetch(`/api/companies/${companyId}/contacts/${contactId}`, { method: 'DELETE' });
+      await loadAll();
+      showToast('تم حذف جهة الاتصال ✓');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'فشل حذف جهة الاتصال');
+    }
   };
 
   const handleLogCall = async () => {
     try {
-      await apiFetch(`/api/companies/${companyId}/calls`, {
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/calls`, {
         method: 'POST',
+        offlineLabel: 'تسجيل مكالمة',
         body: JSON.stringify(callForm),
       });
       clearDraft(`call:${companyId}`);
@@ -259,9 +277,13 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         whatsapp_consent: false,
         notes: '',
       });
-      await loadAll();
       setSubTab('overview');
-      showToast('تم تسجيل المكالمة ✓');
+      if (isQueuedResult(res)) {
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+      } else {
+        await loadAll();
+        showToast('تم تسجيل المكالمة ✓');
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'فشل تسجيل المكالمة');
     }
@@ -278,8 +300,9 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   const handleLogVisit = async () => {
     try {
-      await apiFetch(`/api/companies/${companyId}/visits`, {
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/visits`, {
         method: 'POST',
+        offlineLabel: 'تسجيل زيارة',
         body: JSON.stringify(visitForm),
       });
       clearDraft(`visit:${companyId}`);
@@ -293,9 +316,13 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         follow_up_date: '',
         photo_data: '',
       });
-      await loadAll();
       setSubTab('overview');
-      showToast('تم تسجيل الزيارة ✓');
+      if (isQueuedResult(res)) {
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+      } else {
+        await loadAll();
+        showToast('تم تسجيل الزيارة ✓');
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'فشل تسجيل الزيارة');
     }
@@ -303,6 +330,12 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   const handleSendOutreach = async () => {
     if (!data) return;
+    if (
+      data.company.do_not_contact === 1 &&
+      !window.confirm('هذه الشركة مُعلّمة بـ «عدم التواصل». هل تريد بالتأكيد تجاوز المنع وإرسال الرسالة؟')
+    ) {
+      return;
+    }
     // Block sending if any variable placeholder remains empty
     if (outMissing.length > 0 || /\{(contact_name|company_name|activity|my_name|cv_link)\}/.test(outBody)) {
       alert('لا يمكن الإرسال: توجد متغيرات فارغة في الرسالة (تأكد من اسمك، اسم الشخص، النشاط، ورابط السيرة الذاتية).');
@@ -314,30 +347,39 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       return;
     }
 
-    // Log message in D1 first
-    await apiFetch(`/api/companies/${companyId}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({
-        contact_id: ct.id,
-        channel: outChannel,
-        recipient: ct.value,
-        template_id: outTemplateId || null,
-        cv_id: outCvId || null,
-        subject: outChannel === 'email' ? outSubject : null,
-        body: outBody,
-        consent_present: ct.whatsapp_consent === 1,
-      }),
-    });
+    try {
+      // Log message in D1 first (or queue if offline)
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/messages`, {
+        method: 'POST',
+        offlineLabel: 'تسجيل رسالة تواصل',
+        body: JSON.stringify({
+          contact_id: ct.id,
+          channel: outChannel,
+          recipient: ct.value,
+          template_id: outTemplateId || null,
+          cv_id: outCvId || null,
+          subject: outChannel === 'email' ? outSubject : null,
+          body: outBody,
+          consent_present: ct.whatsapp_consent === 1,
+        }),
+      });
 
-    // Open wa.me or mailto: so user reviews/sends manually (never automated/bulk)
-    if (outChannel === 'whatsapp') {
-      const digits = ct.value.replace(/\D+/g, '');
-      window.open(`https://wa.me/${digits}?text=${encodeURIComponent(outBody)}`, '_blank', 'noopener,noreferrer');
-    } else {
-      window.location.href = `mailto:${encodeURIComponent(ct.value)}?subject=${encodeURIComponent(outSubject)}&body=${encodeURIComponent(outBody)}`;
+      // Open wa.me or mailto: so user reviews/sends manually (never automated/bulk)
+      if (outChannel === 'whatsapp') {
+        const digits = ct.value.replace(/\D+/g, '');
+        window.open(`https://wa.me/${digits}?text=${encodeURIComponent(outBody)}`, '_blank', 'noopener,noreferrer');
+      } else {
+        window.location.href = `mailto:${encodeURIComponent(ct.value)}?subject=${encodeURIComponent(outSubject)}&body=${encodeURIComponent(outBody)}`;
+      }
+      if (isQueuedResult(res)) {
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+      } else {
+        await loadAll();
+        showToast('تم تسجيل الرسالة وفتح تطبيق المراسلة ✓');
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'فشل تسجيل الرسالة');
     }
-    await loadAll();
-    showToast('تم تسجيل الرسالة وفتح تطبيق المراسلة ✓');
   };
 
   const handleShareCvFile = async () => {
@@ -1129,11 +1171,15 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={outMissing.length > 0 || !outContactId}
+              disabled={company.do_not_contact === 1 || outMissing.length > 0 || !outContactId}
               onClick={handleSendOutreach}
               className="flex-1 touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm disabled:opacity-40"
             >
-              {outChannel === 'whatsapp' ? 'فتح واتساب وتسجيل الرسالة' : 'فتح الإيميل وتسجيل الرسالة'}
+              {company.do_not_contact === 1
+                ? 'الإرسال محظور (عدم التواصل)'
+                : outChannel === 'whatsapp'
+                  ? 'فتح واتساب وتسجيل الرسالة'
+                  : 'فتح الإيميل وتسجيل الرسالة'}
             </button>
             {outCvId && (
               <button

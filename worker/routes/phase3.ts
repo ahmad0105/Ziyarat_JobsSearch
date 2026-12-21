@@ -802,6 +802,7 @@ interface DedupCompanyRow {
   lng: number | null;
   pipeline_status: string;
   updated_at: string;
+  primary_phone?: string | null;
 }
 
 phase3Router.get('/dedup/candidates', async (c) => {
@@ -816,11 +817,32 @@ phase3Router.get('/dedup/candidates', async (c) => {
        LIMIT 2000`
     ),
     db.prepare(
-      `SELECT company_id, value FROM company_contacts WHERE contact_type = 'phone'`
+      `SELECT company_id, value, phone_type FROM company_contacts
+       WHERE contact_type = 'phone'
+       ORDER BY is_primary DESC, created_at ASC`
     ),
   ]);
 
-  const companies = companiesRes.results as DedupCompanyRow[];
+  const phoneRows = phonesRes.results as Array<{
+    company_id: string;
+    value: string;
+    phone_type: string | null;
+  }>;
+  const phonesByCompany = new Map<string, Array<{ value: string; phone_type: string | null }>>();
+  for (const row of phoneRows) {
+    const list = phonesByCompany.get(row.company_id) ?? [];
+    list.push({ value: row.value, phone_type: row.phone_type });
+    phonesByCompany.set(row.company_id, list);
+  }
+
+  const companies = (companiesRes.results as DedupCompanyRow[]).map((co) => {
+    const phs = phonesByCompany.get(co.id) ?? [];
+    const mobileFirst = phs.find((p) => p.phone_type === 'mobile') ?? phs[0];
+    return {
+      ...co,
+      primary_phone: mobileFirst?.value ?? null,
+    };
+  });
   const byId = new Map<string, DedupCompanyRow>();
   for (const co of companies) byId.set(co.id, co);
 

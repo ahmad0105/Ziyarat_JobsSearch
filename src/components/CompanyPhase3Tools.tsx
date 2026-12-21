@@ -59,7 +59,7 @@ interface VerifyResponse {
   live?: LivePlaceDetails;
   google?: LivePlaceDetails;
   place?: LivePlaceDetails;
-  saved?: Partial<Company>;
+  saved?: Partial<Company> & { phones?: string[] };
 }
 
 interface WebsitePhoneCandidate {
@@ -119,6 +119,7 @@ export function CompanyPhase3Tools({ company, onUpdated }: CompanyPhase3ToolsPro
 
   // Live Google Places verification result (read-only!)
   const [liveData, setLiveData] = useState<ReturnType<typeof normalizeLiveDetails> | null>(null);
+  const [verifyResult, setVerifyResult] = useState<VerifyResponse | null>(null);
 
   // Website extraction review modal
   const [webModal, setWebModal] = useState<{
@@ -209,6 +210,7 @@ export function CompanyPhase3Tools({ company, onUpdated }: CompanyPhase3ToolsPro
       const res = await apiFetch<VerifyResponse>(`/api/companies/${company.id}/places/verify`, {
         method: 'POST',
       });
+      setVerifyResult(res);
       setLiveData(normalizeLiveDetails(res));
       setNotice({ type: 'success', text: 'تم جلب البيانات الحية من Google Places (عرض للقراءة فقط).' });
     } catch (err) {
@@ -467,7 +469,10 @@ export function CompanyPhase3Tools({ company, onUpdated }: CompanyPhase3ToolsPro
             </div>
             <button
               type="button"
-              onClick={() => setLiveData(null)}
+              onClick={() => {
+                setLiveData(null);
+                setVerifyResult(null);
+              }}
               className="touch-target flex items-center justify-center rounded-xl text-stone-400"
               aria-label="إغلاق المقارنة"
             >
@@ -480,7 +485,7 @@ export function CompanyPhase3Tools({ company, onUpdated }: CompanyPhase3ToolsPro
             <div className="p-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-1.5">
               <div className="text-[11px] font-bold text-stone-500">المحفوظ لديك (D1)</div>
               <div><span className="text-stone-500">الاسم:</span> <span className="font-medium">{company.name_display}</span></div>
-              <div><span className="text-stone-500">الهاتف:</span> <span dir="ltr" className="font-medium">{company.primary_phone || '—'}</span></div>
+              <div><span className="text-stone-500">الهاتف:</span> <span dir="ltr" className="font-medium">{(verifyResult?.saved?.phones?.join(' ، ')) || company.primary_phone || '—'}</span></div>
               <div className="truncate"><span className="text-stone-500">الموقع:</span> <span dir="ltr" className="font-medium">{company.website || '—'}</span></div>
               <div><span className="text-stone-500">الحالة:</span> <span className="font-medium">{PIPELINE_LABELS[company.pipeline_status] ?? company.pipeline_status}</span></div>
             </div>

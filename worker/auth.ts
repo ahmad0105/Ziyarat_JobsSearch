@@ -26,9 +26,9 @@ function base64UrlToUint8Array(b64url: string): Uint8Array<ArrayBuffer> {
   return arr;
 }
 
-async function getJwks(teamDomain: string): Promise<JwkKey[]> {
+async function getJwks(teamDomain: string, forceRefresh = false): Promise<JwkKey[]> {
   const now = Date.now();
-  if (cachedKeys && now - cachedKeys.fetchedAt < JWKS_TTL_MS) {
+  if (!forceRefresh && cachedKeys && now - cachedKeys.fetchedAt < JWKS_TTL_MS) {
     return cachedKeys.keys;
   }
   const url = `https://${teamDomain.replace(/^https?:\/\//, '').replace(/\/$/, '')}/cdn-cgi/access/certs`;
@@ -74,8 +74,12 @@ async function verifyAccessJwt(
   if (!audList.includes(expectedAud)) throw new Error('Invalid JWT audience');
   if (!payload.exp || payload.exp * 1000 < Date.now()) throw new Error('JWT expired');
 
-  const keys = await getJwks(teamDomain);
-  const jwk = keys.find((k) => !header.kid || k.kid === header.kid) ?? keys[0];
+  let keys = await getJwks(teamDomain);
+  let jwk = header.kid ? keys.find((k) => k.kid === header.kid) : keys[0];
+  if (!jwk && header.kid) {
+    keys = await getJwks(teamDomain, true);
+    jwk = keys.find((k) => k.kid === header.kid) ?? keys[0];
+  }
   if (!jwk) throw new Error('No matching JWK found');
 
   const cryptoKey = await crypto.subtle.importKey(

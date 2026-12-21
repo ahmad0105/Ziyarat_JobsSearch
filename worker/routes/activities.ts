@@ -232,9 +232,15 @@ activitiesRouter.post('/companies/:id/messages', async (c) => {
     return c.json({ error: 'المستلم ونص الرسالة مطلوبان' }, 400);
   }
 
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT id FROM companies WHERE id = ?`)
+    .bind(companyId)
+    .first<{ id: string }>();
+  if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
   const id = crypto.randomUUID();
   const now = nowIso();
-  const db = c.env.DB;
 
   await db.batch([
     db

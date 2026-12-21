@@ -295,7 +295,16 @@ assetsRouter.post('/backup/import', async (c) => {
   if (!payload?.data) return c.json({ error: 'ملف النسخة الاحتياطية غير صالح' }, 400);
 
   const db = c.env.DB;
-  const { companies = [], company_contacts = [], calls = [], visits = [], templates = [], messages = [], settings = [] } = payload.data;
+  const {
+    companies = [],
+    company_contacts = [],
+    calls = [],
+    visits = [],
+    templates = [],
+    messages = [],
+    settings = [],
+    api_usage = [],
+  } = payload.data;
 
   const runInBatches = async (stmts: D1PreparedStatement[]) => {
     for (let i = 0; i < stmts.length; i += 35) {
@@ -389,6 +398,9 @@ assetsRouter.post('/backup/import', async (c) => {
     )
   );
 
+  const existingCvsRes = await db.prepare(`SELECT id FROM cvs`).all<{ id: string }>();
+  const existingCvIds = new Set(existingCvsRes.results.map((r) => r.id));
+
   await runInBatches(
     messages.map((r) =>
       db
@@ -398,7 +410,17 @@ assetsRouter.post('/backup/import', async (c) => {
           ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
         )
         .bind(
-          r.id, r.company_id, r.contact_id, r.channel, r.recipient, r.template_id, r.cv_id, r.subject, r.body, r.consent_present ?? 0, r.sent_at
+          r.id,
+          r.company_id,
+          r.contact_id,
+          r.channel,
+          r.recipient,
+          r.template_id,
+          typeof r.cv_id === 'string' && existingCvIds.has(r.cv_id) ? r.cv_id : null,
+          r.subject,
+          r.body,
+          r.consent_present ?? 0,
+          r.sent_at
         )
     )
   );
@@ -411,6 +433,14 @@ assetsRouter.post('/backup/import', async (c) => {
     )
   );
 
+  await runInBatches(
+    api_usage.map((r) =>
+      db
+        .prepare(`INSERT OR REPLACE INTO api_usage (day, sku, count) VALUES (?, ?, ?)`)
+        .bind(r.day, r.sku, r.count ?? 0)
+    )
+  );
+
   return c.json({
     restored: {
       companies: companies.length,
@@ -419,6 +449,7 @@ assetsRouter.post('/backup/import', async (c) => {
       visits: visits.length,
       templates: templates.length,
       messages: messages.length,
+      api_usage: api_usage.length,
     },
   });
 });

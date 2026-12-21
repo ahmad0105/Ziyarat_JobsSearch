@@ -15,6 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
 import type { Company, PhoneType } from '../../shared/types';
 import {
@@ -88,6 +89,12 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
   const [addSaving, setAddSaving] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [dupWarning, setDupWarning] = useState<{ id: string; name_display: string }[] | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
 
   // CSV Import Modal
   const [showImport, setShowImport] = useState(false);
@@ -197,8 +204,9 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
     setAddError(null);
     setDupWarning(null);
     try {
-      const res = await apiFetch<{ id: string }>('/api/companies', {
+      const res = await apiFetchWithOfflineQueue<{ id: string }>('/api/companies', {
         method: 'POST',
+        offlineLabel: 'إضافة شركة جديدة',
         body: JSON.stringify({ ...addForm, force }),
       });
       clearDraft('new_company');
@@ -208,7 +216,11 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
         has_developers: 'unknown', source_type: 'manual', notes: '',
       });
       setShowAdd(false);
-      onOpenCompany(res.id);
+      if (isQueuedResult(res)) {
+        showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال');
+      } else {
+        onOpenCompany(res.id);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.data && typeof err.data === 'object' && 'duplicates' in err.data) {
         setDupWarning((err.data as { duplicates: { id: string; name_display: string }[] }).duplicates);
@@ -271,6 +283,12 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
 
   return (
     <div className="space-y-4">
+      {toast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-medium shadow-lg">
+          {toast}
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
