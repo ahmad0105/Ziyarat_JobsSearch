@@ -45,6 +45,7 @@ interface GMarkerInstance {
 }
 
 interface GWindow extends Window {
+  gm_authFailure?: () => void;
   google?: {
     maps?: {
       Map: new (el: HTMLElement, opts: Record<string, unknown>) => GMapInstance;
@@ -78,6 +79,11 @@ function loadGoogleMapsScript(apiKey: string): Promise<void> {
   mapsLoadPromise = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>('script[data-ziyarat-gmaps="1"]');
     if (existing) existing.remove();
+
+    (window as GWindow).gm_authFailure = () => {
+      mapsLoadPromise = null;
+      reject(new Error('تم رفض مفتاح Google Maps API — تأكد من تفعيل Maps JavaScript API وإضافة رابط الموقع في HTTP Referrers.'));
+    };
 
     const script = document.createElement('script');
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&language=ar&region=SA`;
@@ -230,6 +236,14 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
 
     let cancelled = false;
     setMapsError(null);
+    const prevAuthFailure = (window as GWindow).gm_authFailure;
+    (window as GWindow).gm_authFailure = () => {
+      if (!cancelled) {
+        setMapsReady(false);
+        setMapsError('تم رفض مفتاح Google Maps API — تأكد من تفعيل Maps JavaScript API وإضافة رابط الموقع في HTTP Referrers.');
+      }
+      prevAuthFailure?.();
+    };
     loadGoogleMapsScript(effectiveKey)
       .then(() => {
         if (!cancelled) setMapsReady(true);
@@ -243,6 +257,7 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
 
     return () => {
       cancelled = true;
+      (window as GWindow).gm_authFailure = prevAuthFailure;
     };
   }, [effectiveKey]);
 

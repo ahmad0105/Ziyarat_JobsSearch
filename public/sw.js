@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ziyarat-shell-v1';
+const CACHE_NAME = 'ziyarat-shell-v2';
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -17,13 +17,23 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/cv/')) {
+  if (
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/cv/') ||
+    url.pathname.startsWith('/cdn-cgi/')
+  ) {
     return;
   }
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        if (
+          res.ok &&
+          !res.redirected &&
+          res.type === 'basic' &&
+          url.origin === self.location.origin
+        ) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }

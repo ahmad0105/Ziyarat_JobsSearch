@@ -15,6 +15,17 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function stripExpiredGoogleCoords(company: Company): Company {
+  if (
+    company.coords_source === 'google_places' &&
+    company.coords_expires_at &&
+    company.coords_expires_at <= nowIso()
+  ) {
+    return { ...company, lat: null, lng: null, coords_source: null, coords_expires_at: null };
+  }
+  return company;
+}
+
 function splitMulti(val: unknown): string[] {
   if (!val || typeof val !== 'string') return [];
   return val
@@ -136,8 +147,11 @@ companiesRouter.get('/', async (c) => {
     // Bounding box in D1 first (1 deg lat ~ 111 km; cos(21.5 deg) ~ 0.93)
     const dLat = maxKm / 111.0;
     const dLng = maxKm / (111.0 * Math.cos((userLat * Math.PI) / 180));
-    where.push(`c.lat IS NOT NULL AND c.lng IS NOT NULL AND c.lat BETWEEN ? AND ? AND c.lng BETWEEN ? AND ?`);
-    params.push(userLat - dLat, userLat + dLat, userLng - dLng, userLng + dLng);
+    where.push(
+      `c.lat IS NOT NULL AND c.lng IS NOT NULL AND c.lat BETWEEN ? AND ? AND c.lng BETWEEN ? AND ?` +
+      ` AND (c.coords_source != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)`
+    );
+    params.push(userLat - dLat, userLat + dLat, userLng - dLng, userLng + dLng, nowIso());
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -214,7 +228,7 @@ companiesRouter.get('/', async (c) => {
         new Set(phones.map((p) => p.phone_type).filter((t): t is PhoneType => Boolean(t)))
       );
       return {
-        ...item,
+        ...stripExpiredGoogleCoords(item),
         contacts: cts,
         primary_phone: mobileFirst?.value ?? null,
         primary_phone_type: mobileFirst?.phone_type ?? null,
@@ -561,7 +575,7 @@ companiesRouter.get('/:id', async (c) => {
 
   return c.json({
     company: {
-      ...company,
+      ...stripExpiredGoogleCoords(company),
       primary_phone: mobileFirst?.value ?? null,
       primary_phone_type: mobileFirst?.phone_type ?? null,
       primary_email: emails[0]?.value ?? null,
