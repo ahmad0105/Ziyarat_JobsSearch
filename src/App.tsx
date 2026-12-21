@@ -10,9 +10,30 @@ import { MapPage } from './pages/MapPage';
 import { StatsPage } from './pages/StatsPage';
 import { useOfflineQueue } from './lib/offlineQueue';
 
+const VALID_TABS = new Set<NavTab>(['today', 'companies', 'templates', 'cv', 'map', 'stats', 'settings']);
+
+function parseRouteFromHash(): { tab: NavTab; companyId: string | null } {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!raw) return { tab: 'today', companyId: null };
+  const [segment, id] = raw.split('/');
+  if (segment === 'companies' && id) {
+    return { tab: 'companies', companyId: decodeURIComponent(id) };
+  }
+  if (VALID_TABS.has(segment as NavTab)) {
+    return { tab: segment as NavTab, companyId: null };
+  }
+  return { tab: 'today', companyId: null };
+}
+
+function buildHash(tab: NavTab, companyId: string | null): string {
+  if (companyId) return `#/companies/${encodeURIComponent(companyId)}`;
+  return `#/${tab}`;
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('today');
-  const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
+  const initialRoute = parseRouteFromHash();
+  const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialRoute.companyId);
   const [openAddOnCompanies, setOpenAddOnCompanies] = useState(false);
 
   const [dark, setDark] = useState(() => {
@@ -23,6 +44,16 @@ export default function App() {
 
   const [offline, setOffline] = useState(!navigator.onLine);
   const { pendingCount, syncing, lastSyncMessage, syncNow } = useOfflineQueue();
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const route = parseRouteFromHash();
+      setActiveTab(route.tab);
+      setSelectedCompanyId(route.companyId);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -43,11 +74,19 @@ export default function App() {
   const handleNavigate = (tab: NavTab) => {
     setSelectedCompanyId(null);
     setActiveTab(tab);
+    const nextHash = buildHash(tab, null);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
   };
 
   const handleOpenCompany = (id: string) => {
     setSelectedCompanyId(id);
     setActiveTab('companies');
+    const nextHash = buildHash('companies', id);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
   };
 
   return (
@@ -65,14 +104,14 @@ export default function App() {
       {selectedCompanyId ? (
         <CompanyDetailPage
           companyId={selectedCompanyId}
-          onBack={() => setSelectedCompanyId(null)}
+          onBack={() => handleNavigate('companies')}
         />
       ) : activeTab === 'today' ? (
         <TodayPage
           onOpenCompany={handleOpenCompany}
           onGoCompanies={(openAdd) => {
             setOpenAddOnCompanies(Boolean(openAdd));
-            setActiveTab('companies');
+            handleNavigate('companies');
           }}
         />
       ) : activeTab === 'companies' ? (
