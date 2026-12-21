@@ -1,0 +1,424 @@
+import { Hono } from 'hono';
+import type { WorkerEnv } from '../auth';
+import {
+  DEFAULT_FILTER_KEYWORDS,
+  DEFAULT_TEMPLATES,
+  DEFAULT_USER_PROFILE,
+} from '../defaults';
+import type { CvVersion, MessageTemplate } from '../../shared/types';
+
+export const assetsRouter = new Hono<{ Bindings: WorkerEnv }>();
+
+const MAX_CV_BYTES = 1_572_864; // 1.5 MB
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function generateShareToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// --- CVs (Upload PDF up to 1.5MB to D1, multiple versions, default, revocable token) ---
+assetsRouter.get('/cvs', async (c) => {
+  const res = await c.env.DB.prepare(
+    `SELECT id, label, filename, mime_type, size_bytes, share_token, is_default, is_revoked, created_at
+     FROM cvs ORDER BY is_default DESC, created_at DESC`
+  ).all<CvVersion>();
+  return c.json({ cvs: res.results });
+});
+
+assetsRouter.post('/cvs', async (c) => {
+  const form = await c.req.formData();
+  const file = form.get('file');
+  const label = String(form.get('label') ?? '').trim();
+  const setDefault = form.get('is_default') === '1' || form.get('is_default') === 'true';
+
+  if (!(file instanceof File)) {
+    return c.json({ error: 'يرجى اختيار ملف PDF' }, 400);
+  }
+  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+    return c.json({ error: 'الملف يجب أن يكون بصيغة PDF فقط' }, 400);
+  }
+  if (file.size === 0 || file.size > MAX_CV_BYTES) {
+    return c.json({ error: 'حجم ملف PDF يجب أن لا يتجاوز 1.5 ميجابايت' }, 400);
+  }
+
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  // Check PDF magic header "%PDF"
+  if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+    return c.json({ error: 'الملف المرفوع ليس ملف PDF صالحاً' }, 400);
+  }
+
+  const db = c.env.DB;
+  const existingCount = await db.prepare(`SELECT COUNT(*) as cnt FROM cvs`).first<{ cnt: number }>();
+  const makeDefault = setDefault || (existingCount?.cnt ?? 0) === 0;
+
+  const id = crypto.randomUUID();
+  const shareToken = generateShareToken();
+  const now = nowIso();
+  const finalLabel = label || file.name.replace(/\.pdf$/i, '');
+
+  const stmts: D1PreparedStatement[] = [];
+  if (makeDefault) {
+    stmts.push(db.prepare(`UPDATE cvs SET is_default = 0`));
+  }
+  stmts.push(
+    db
+      .prepare(
+        `INSERT INTO cvs (id, label, filename, mime_type, size_bytes, pdf_blob, share_token, is_default, is_revoked, created_at)
+         VALUES (?, ?, ?, 'application/pdf', ?, ?, ?, ?, 0, ?)`
+      )
+      .bind(id, finalLabel, file.name, file.size, bytes, shareToken, makeDefault ? 1 : 0, now)
+  );
+
+  await db.batch(stmts);
+  return c.json(
+    {
+      cv: {
+        id,
+        label: finalLabel,
+        filename: file.name,
+        mime_type: 'application/pdf',
+        size_bytes: file.size,
+        share_token: shareToken,
+        is_default: makeDefault ? 1 : 0,
+        is_revoked: 0,
+        created_at: now,
+      },
+    },
+    201
+  );
+});
+
+assetsRouter.patch('/cvs/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const db = c.env.DB;
+
+  const stmts: D1PreparedStatement[] = [];
+  if (body.is_default === true || body.is_default === 1) {
+    stmts.push(db.prepare(`UPDATE cvs SET is_default = 0`));
+    stmts.push(db.prepare(`UPDATE cvs SET is_default = 1 WHERE id = ?`).bind(id));
+  }
+  if ('is_revoked' in body) {
+    stmts.push(db.prepare(`UPDATE cvs SET is_revoked = ? WHERE id = ?`).bind(body.is_revoked ? 1 : 0, id));
+  }
+  if (body.regenerate_token) {
+    stmts.push(db.prepare(`UPDATE cvs SET share_token = ?, is_revoked = 0 WHERE id = ?`).bind(generateShareToken(), id));
+  }
+  if (typeof body.label === 'string' && body.label.trim()) {
+    stmts.push(db.prepare(`UPDATE cvs SET label = ? WHERE id = ?`).bind(body.label.trim(), id));
+  }
+
+  if (stmts.length > 0) await db.batch(stmts);
+  const cv = await db
+    .prepare(`SELECT id, label, filename, mime_type, size_bytes, share_token, is_default, is_revoked, created_at FROM cvs WHERE id = ?`)
+    .bind(id)
+    .first<CvVersion>();
+  return c.json({ cv });
+});
+
+assetsRouter.delete('/cvs/:id', async (c) => {
+  const id = c.req.param('id');
+  await c.env.DB.prepare(`DELETE FROM cvs WHERE id = ?`).bind(id).run();
+  return c.json({ deleted: true });
+});
+
+// --- Templates (auto-seeded on first GET) ---
+assetsRouter.get('/templates', async (c) => {
+  const db = c.env.DB;
+  let res = await db.prepare(`SELECT * FROM templates ORDER BY lang ASC, stage ASC, title ASC`).all<MessageTemplate>();
+  if (res.results.length === 0) {
+    const now = nowIso();
+    const stmts = DEFAULT_TEMPLATES.map((t) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO templates (id, stage, lang, activity, title, subject, body, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(t.id, t.stage, t.lang, t.activity, t.title, t.subject, t.body, now)
+    );
+    await db.batch(stmts);
+    res = await db.prepare(`SELECT * FROM templates ORDER BY lang ASC, stage ASC, title ASC`).all<MessageTemplate>();
+  }
+  return c.json({ templates: res.results });
+});
+
+assetsRouter.post('/templates', async (c) => {
+  const body = await c.req.json<Record<string, unknown>>();
+  const title = String(body.title ?? '').trim();
+  const tplBody = String(body.body ?? '').trim();
+  const stage = String(body.stage ?? 'first_contact');
+  const lang = body.lang === 'en' ? 'en' : 'ar';
+  const activity = String(body.activity ?? 'general').trim() || 'general';
+  const subject = typeof body.subject === 'string' ? body.subject.trim() || null : null;
+
+  if (!title || !tplBody) return c.json({ error: 'العنوان ونص القالب مطلوبان' }, 400);
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  await c.env.DB.prepare(
+    `INSERT INTO templates (id, stage, lang, activity, title, subject, body, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, stage, lang, activity, title, subject, tplBody, now)
+    .run();
+
+  const template = await c.env.DB.prepare(`SELECT * FROM templates WHERE id = ?`).bind(id).first<MessageTemplate>();
+  return c.json({ template }, 201);
+});
+
+assetsRouter.put('/templates/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const title = String(body.title ?? '').trim();
+  const tplBody = String(body.body ?? '').trim();
+  if (!title || !tplBody) return c.json({ error: 'العنوان ونص القالب مطلوبان' }, 400);
+
+  const now = nowIso();
+  await c.env.DB.prepare(
+    `UPDATE templates SET stage = ?, lang = ?, activity = ?, title = ?, subject = ?, body = ?, updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(
+      String(body.stage ?? 'first_contact'),
+      body.lang === 'en' ? 'en' : 'ar',
+      String(body.activity ?? 'general').trim() || 'general',
+      title,
+      typeof body.subject === 'string' ? body.subject.trim() || null : null,
+      tplBody,
+      now,
+      id
+    )
+    .run();
+
+  const template = await c.env.DB.prepare(`SELECT * FROM templates WHERE id = ?`).bind(id).first<MessageTemplate>();
+  return c.json({ template });
+});
+
+assetsRouter.delete('/templates/:id', async (c) => {
+  const id = c.req.param('id');
+  await c.env.DB.prepare(`DELETE FROM templates WHERE id = ?`).bind(id).run();
+  return c.json({ deleted: true });
+});
+
+// --- Settings & Quota Usage ---
+assetsRouter.get('/settings', async (c) => {
+  const db = c.env.DB;
+  const [settingsRes, usageRes] = await db.batch([
+    db.prepare(`SELECT key, value FROM settings`),
+    db.prepare(`SELECT day, sku, count FROM api_usage ORDER BY day DESC LIMIT 60`),
+  ]);
+
+  const map = new Map<string, string>();
+  for (const row of settingsRes.results as { key: string; value: string }[]) {
+    map.set(row.key, row.value);
+  }
+
+  let profile = DEFAULT_USER_PROFILE;
+  let keywords = DEFAULT_FILTER_KEYWORDS;
+  try {
+    if (map.has('profile')) profile = { ...DEFAULT_USER_PROFILE, ...JSON.parse(map.get('profile')!) };
+  } catch { /* fallback to default */ }
+  try {
+    if (map.has('filter_keywords')) keywords = { ...DEFAULT_FILTER_KEYWORDS, ...JSON.parse(map.get('filter_keywords')!) };
+  } catch { /* fallback to default */ }
+
+  return c.json({
+    profile,
+    filter_keywords: keywords,
+    api_usage: usageRes.results,
+  });
+});
+
+assetsRouter.put('/settings', async (c) => {
+  const body = await c.req.json<{ profile?: unknown; filter_keywords?: unknown }>();
+  const db = c.env.DB;
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
+
+  if (body.profile) {
+    stmts.push(
+      db
+        .prepare(`INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('profile', ?, ?)`)
+        .bind(JSON.stringify(body.profile), now)
+    );
+  }
+  if (body.filter_keywords) {
+    stmts.push(
+      db
+        .prepare(`INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('filter_keywords', ?, ?)`)
+        .bind(JSON.stringify(body.filter_keywords), now)
+    );
+  }
+
+  if (stmts.length > 0) await db.batch(stmts);
+  return c.json({ ok: true });
+});
+
+// --- Full Export & Import (JSON Backup) ---
+assetsRouter.get('/backup/export', async (c) => {
+  const db = c.env.DB;
+  const [companies, contacts, calls, visits, templates, messages, settings, apiUsage] = await db.batch([
+    db.prepare(`SELECT * FROM companies`),
+    db.prepare(`SELECT * FROM company_contacts`),
+    db.prepare(`SELECT * FROM calls`),
+    db.prepare(`SELECT * FROM visits`),
+    db.prepare(`SELECT * FROM templates`),
+    db.prepare(`SELECT * FROM messages`),
+    db.prepare(`SELECT * FROM settings`),
+    db.prepare(`SELECT * FROM api_usage`),
+  ]);
+
+  return c.json({
+    version: 1,
+    exported_at: nowIso(),
+    data: {
+      companies: companies.results,
+      company_contacts: contacts.results,
+      calls: calls.results,
+      visits: visits.results,
+      templates: templates.results,
+      messages: messages.results,
+      settings: settings.results,
+      api_usage: apiUsage.results,
+    },
+  });
+});
+
+assetsRouter.post('/backup/import', async (c) => {
+  const payload = await c.req.json<{ data?: Record<string, Record<string, unknown>[]> }>();
+  if (!payload?.data) return c.json({ error: 'ملف النسخة الاحتياطية غير صالح' }, 400);
+
+  const db = c.env.DB;
+  const { companies = [], company_contacts = [], calls = [], visits = [], templates = [], messages = [], settings = [] } = payload.data;
+
+  const runInBatches = async (stmts: D1PreparedStatement[]) => {
+    for (let i = 0; i < stmts.length; i += 35) {
+      await db.batch(stmts.slice(i, i + 35));
+    }
+  };
+
+  // Upsert companies
+  await runInBatches(
+    companies.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO companies (
+            id, name_ar, name_en, name_display, name_normalized, category, specialty,
+            company_class, class_override, filter_reason, cr_number, district, address,
+            lat, lng, coords_source, coords_expires_at, website, domain, has_developers,
+            place_id, pipeline_status, do_not_contact, confidence, low_confidence, notes,
+            last_contact_at, next_follow_up_at, source_type, source_url, source_id,
+            fetched_at, last_verified, edited_fields, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.name_ar, r.name_en, r.name_display, r.name_normalized, r.category, r.specialty,
+          r.company_class, r.class_override ?? 0, r.filter_reason, r.cr_number, r.district, r.address,
+          r.lat, r.lng, r.coords_source, r.coords_expires_at, r.website, r.domain, r.has_developers ?? 'unknown',
+          r.place_id, r.pipeline_status ?? 'new', r.do_not_contact ?? 0, r.confidence, r.low_confidence ?? 0, r.notes,
+          r.last_contact_at, r.next_follow_up_at, r.source_type, r.source_url, r.source_id,
+          r.fetched_at, r.last_verified, r.edited_fields ?? '[]', r.created_at, r.updated_at
+        )
+    )
+  );
+
+  await runInBatches(
+    company_contacts.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO company_contacts (
+            id, company_id, contact_type, value, phone_type, owner_name, owner_role,
+            is_primary, whatsapp_consent, whatsapp_consent_at, source_type, source_url,
+            fetched_at, last_verified, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.company_id, r.contact_type, r.value, r.phone_type, r.owner_name, r.owner_role,
+          r.is_primary ?? 0, r.whatsapp_consent ?? 0, r.whatsapp_consent_at, r.source_type, r.source_url,
+          r.fetched_at, r.last_verified, r.created_at, r.updated_at
+        )
+    )
+  );
+
+  await runInBatches(
+    calls.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO calls (
+            id, company_id, contact_id, outcome, contact_person, contact_role,
+            appointment_at, whatsapp_consent, whatsapp_consent_at, notes, called_at, created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.company_id, r.contact_id, r.outcome, r.contact_person, r.contact_role,
+          r.appointment_at, r.whatsapp_consent ?? 0, r.whatsapp_consent_at, r.notes, r.called_at, r.created_at
+        )
+    )
+  );
+
+  await runInBatches(
+    visits.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO visits (
+            id, company_id, outcome, met_person, met_role, tech_stack,
+            cv_handed, notes, photo_data, follow_up_date, visited_at, created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.company_id, r.outcome, r.met_person, r.met_role, r.tech_stack,
+          r.cv_handed ?? 0, r.notes, r.photo_data, r.follow_up_date, r.visited_at, r.created_at
+        )
+    )
+  );
+
+  await runInBatches(
+    templates.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO templates (id, stage, lang, activity, title, subject, body, updated_at)
+           VALUES (?,?,?,?,?,?,?,?)`
+        )
+        .bind(r.id, r.stage, r.lang, r.activity, r.title, r.subject, r.body, r.updated_at)
+    )
+  );
+
+  await runInBatches(
+    messages.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO messages (
+            id, company_id, contact_id, channel, recipient, template_id, cv_id, subject, body, consent_present, sent_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.company_id, r.contact_id, r.channel, r.recipient, r.template_id, r.cv_id, r.subject, r.body, r.consent_present ?? 0, r.sent_at
+        )
+    )
+  );
+
+  await runInBatches(
+    settings.map((r) =>
+      db
+        .prepare(`INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?,?,?)`)
+        .bind(r.key, r.value, r.updated_at)
+    )
+  );
+
+  return c.json({
+    restored: {
+      companies: companies.length,
+      contacts: company_contacts.length,
+      calls: calls.length,
+      visits: visits.length,
+      templates: templates.length,
+      messages: messages.length,
+    },
+  });
+});

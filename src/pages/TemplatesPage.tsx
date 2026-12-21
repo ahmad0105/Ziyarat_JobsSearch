@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import { Plus, Save, Trash2 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import type { MessageTemplate, TemplateStage } from '../../shared/types';
+
+const STAGE_LABELS: Record<TemplateStage, string> = {
+  first_contact: 'تواصل أولي',
+  after_call: 'بعد المكالمة',
+  after_visit: 'بعد الزيارة',
+  follow_up: 'متابعة',
+};
+
+export function TemplatesPage() {
+  const [templates, setTemplates] = useState<MessageTemplate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<Partial<MessageTemplate> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ templates: MessageTemplate[] }>('/api/templates');
+      setTemplates(res.templates);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحميل القوالب');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const handleSave = async () => {
+    if (!editing?.title?.trim() || !editing?.body?.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      if (editing.id) {
+        await apiFetch(`/api/templates/${editing.id}`, { method: 'PUT', body: JSON.stringify(editing) });
+      } else {
+        await apiFetch('/api/templates', { method: 'POST', body: JSON.stringify(editing) });
+      }
+      setEditing(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حفظ القالب');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('حذف هذا القالب؟')) return;
+    await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
+    await load();
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-bold">قوالب الرسائل</h2>
+          <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">
+            المتغيرات المتاحة:{' '}
+            <code dir="ltr" className="text-[11px] bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded">
+              {'{contact_name} {company_name} {activity} {my_name} {cv_link}'}
+            </code>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            setEditing({ stage: 'first_contact', lang: 'ar', activity: 'general', title: '', subject: '', body: '' })
+          }
+          className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center gap-1.5"
+        >
+          <Plus className="w-4 h-4" />
+          <span>قالب جديد</span>
+        </button>
+      </div>
+
+      {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-sm">{error}</div>}
+
+      {editing && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border-2 border-teal-600 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              placeholder="عنوان القالب"
+              value={editing.title ?? ''}
+              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+            <select
+              value={editing.stage ?? 'first_contact'}
+              onChange={(e) => setEditing({ ...editing, stage: e.target.value as TemplateStage })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              {Object.entries(STAGE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={editing.lang ?? 'ar'}
+              onChange={(e) => setEditing({ ...editing, lang: e.target.value as 'ar' | 'en' })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="ar">عربي</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              placeholder="النشاط (مثلاً: general أو SaaS أو ERP)"
+              value={editing.activity ?? 'general'}
+              onChange={(e) => setEditing({ ...editing, activity: e.target.value })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+            <input
+              placeholder="موضوع الإيميل (اختياري)"
+              value={editing.subject ?? ''}
+              onChange={(e) => setEditing({ ...editing, subject: e.target.value })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+          </div>
+          <textarea
+            rows={5}
+            dir={editing.lang === 'en' ? 'ltr' : 'rtl'}
+            placeholder="نص الرسالة..."
+            value={editing.body ?? ''}
+            onChange={(e) => setEditing({ ...editing, body: e.target.value })}
+            className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center gap-1.5"
+            >
+              <Save className="w-4 h-4" />
+              <span>{saving ? 'جارٍ الحفظ...' : 'حفظ القالب'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="h-32 rounded-2xl bg-white dark:bg-stone-900 animate-pulse" />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {templates.map((t) => (
+            <div
+              key={t.id}
+              className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sm">{t.title}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300">
+                      {STAGE_LABELS[t.stage]}
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
+                      {t.lang === 'ar' ? 'عربي' : 'EN'}
+                    </span>
+                  </div>
+                </div>
+                <pre
+                  dir={t.lang === 'en' ? 'ltr' : 'rtl'}
+                  className="whitespace-pre-wrap font-sans text-xs text-stone-600 dark:text-stone-300 bg-stone-50 dark:bg-stone-950 p-3 rounded-xl"
+                >
+                  {t.body}
+                </pre>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditing(t)}
+                  className="px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium"
+                >
+                  تعديل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(t.id)}
+                  className="p-2 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  aria-label="حذف"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,762 @@
+import { Hono } from 'hono';
+import type { WorkerEnv } from '../auth';
+import {
+  classifySaudiPhone,
+  extractDomain,
+  haversineKm,
+  normalizeSaudiPhone,
+  normalizeText,
+} from '../../shared/utils';
+import type { Company, CompanyContact, PhoneType } from '../../shared/types';
+
+export const companiesRouter = new Hono<{ Bindings: WorkerEnv }>();
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function splitMulti(val: unknown): string[] {
+  if (!val || typeof val !== 'string') return [];
+  return val
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const VALID_CLASSES = new Set(['A', 'B', 'excluded']);
+const VALID_STATUSES = new Set(['new', 'called', 'visit_scheduled', 'visited', 'follow_up']);
+const VALID_HAS_DEV = new Set(['yes', 'no', 'unknown']);
+const VALID_PHONE_TYPES = new Set(['mobile', 'landline', 'unified', 'toll_free', 'other']);
+
+// --- Meta (districts, specialties, counts) ---
+companiesRouter.get('/meta', async (c) => {
+  const db = c.env.DB;
+  const [districtsRes, specialtiesRes, countsRes] = await db.batch([
+    db.prepare(`SELECT DISTINCT district FROM companies WHERE district IS NOT NULL AND district != '' ORDER BY district LIMIT 100`),
+    db.prepare(`SELECT DISTINCT specialty FROM companies WHERE specialty IS NOT NULL AND specialty != '' ORDER BY specialty LIMIT 100`),
+    db.prepare(`
+      SELECT
+        COUNT(*) as total,
+        SUM(CASE WHEN company_class = 'A' THEN 1 ELSE 0 END) as class_a,
+        SUM(CASE WHEN company_class = 'B' THEN 1 ELSE 0 END) as class_b,
+        SUM(CASE WHEN company_class = 'excluded' THEN 1 ELSE 0 END) as class_excluded
+      FROM companies
+    `),
+  ]);
+
+  return c.json({
+    districts: (districtsRes.results as { district: string }[]).map((r) => r.district),
+    specialties: (specialtiesRes.results as { specialty: string }[]).map((r) => r.specialty),
+    counts: (countsRes.results[0] as Record<string, number>) ?? { total: 0, class_a: 0, class_b: 0, class_excluded: 0 },
+  });
+});
+
+// --- List & Filter Companies (with Nearest-to-me & Phone Type filter) ---
+companiesRouter.get('/', async (c) => {
+  const db = c.env.DB;
+  const q = c.req.query('q')?.trim() ?? '';
+  const cls = c.req.query('class') ?? 'active'; // active = A + B (excluded hidden by default)
+  const specialty = c.req.query('specialty')?.trim() ?? '';
+  const district = c.req.query('district')?.trim() ?? '';
+  const status = c.req.query('status')?.trim() ?? '';
+  const hasDev = c.req.query('has_developers')?.trim() ?? '';
+  const hasPhone = c.req.query('has_phone') ?? '';
+  const hasEmail = c.req.query('has_email') ?? '';
+  const phoneType = c.req.query('phone_type')?.trim() ?? '';
+  const lastContact = c.req.query('last_contact')?.trim() ?? '';
+  const latParam = c.req.query('lat');
+  const lngParam = c.req.query('lng');
+  const maxKmParam = c.req.query('max_km');
+  const page = Math.max(1, Number.parseInt(c.req.query('page') ?? '1', 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(c.req.query('limit') ?? '25', 10) || 25));
+
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (cls === 'active') {
+    where.push(`c.company_class IN ('A', 'B')`);
+  } else if (VALID_CLASSES.has(cls)) {
+    where.push(`c.company_class = ?`);
+    params.push(cls);
+  }
+
+  if (q) {
+    const norm = normalizeText(q);
+    const like = `%${norm}%`;
+    const rawLike = `%${q}%`;
+    where.push(`(c.name_normalized LIKE ? OR c.district LIKE ? OR c.category LIKE ? OR c.specialty LIKE ? OR c.cr_number LIKE ? OR c.address LIKE ?)`);
+    params.push(like, rawLike, rawLike, rawLike, rawLike, rawLike);
+  }
+
+  if (specialty) {
+    where.push(`(c.specialty = ? OR c.category = ?)`);
+    params.push(specialty, specialty);
+  }
+  if (district) {
+    where.push(`c.district = ?`);
+    params.push(district);
+  }
+  if (status && VALID_STATUSES.has(status)) {
+    where.push(`c.pipeline_status = ?`);
+    params.push(status);
+  }
+  if (hasDev && VALID_HAS_DEV.has(hasDev)) {
+    where.push(`c.has_developers = ?`);
+    params.push(hasDev);
+  }
+  if (hasPhone === '1') {
+    where.push(`EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone')`);
+  } else if (hasPhone === '0') {
+    where.push(`NOT EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone')`);
+  }
+  if (hasEmail === '1') {
+    where.push(`EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'email')`);
+  } else if (hasEmail === '0') {
+    where.push(`NOT EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'email')`);
+  }
+  if (phoneType && VALID_PHONE_TYPES.has(phoneType)) {
+    where.push(`EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone' AND cc.phone_type = ?)`);
+    params.push(phoneType);
+  }
+  if (lastContact === 'never') {
+    where.push(`c.last_contact_at IS NULL`);
+  } else if (lastContact === '7d' || lastContact === '14d' || lastContact === '30d') {
+    const days = Number.parseInt(lastContact, 10);
+    const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString();
+    where.push(`(c.last_contact_at IS NULL OR c.last_contact_at < ?)`);
+    params.push(cutoff);
+  }
+
+  const userLat = latParam ? Number.parseFloat(latParam) : null;
+  const userLng = lngParam ? Number.parseFloat(lngParam) : null;
+  const maxKm = maxKmParam ? Math.min(100, Math.max(1, Number.parseFloat(maxKmParam) || 25)) : 25;
+  const useGeo = userLat !== null && userLng !== null && !Number.isNaN(userLat) && !Number.isNaN(userLng);
+
+  if (useGeo) {
+    // Bounding box in D1 first (1 deg lat ~ 111 km; cos(21.5 deg) ~ 0.93)
+    const dLat = maxKm / 111.0;
+    const dLng = maxKm / (111.0 * Math.cos((userLat * Math.PI) / 180));
+    where.push(`c.lat IS NOT NULL AND c.lng IS NOT NULL AND c.lat BETWEEN ? AND ? AND c.lng BETWEEN ? AND ?`);
+    params.push(userLat - dLat, userLat + dLat, userLng - dLng, userLng + dLng);
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+  let items: Company[] = [];
+  let total = 0;
+
+  if (useGeo) {
+    // Fetch bounded candidates (max 250) and exact-sort by Haversine
+    const res = await db
+      .prepare(`SELECT c.* FROM companies c ${whereSql} LIMIT 250`)
+      .bind(...params)
+      .all<Company>();
+    const withDist = res.results
+      .map((row) => ({
+        ...row,
+        distance_km:
+          row.lat !== null && row.lng !== null
+            ? Math.round(haversineKm(userLat, userLng, row.lat, row.lng) * 100) / 100
+            : null,
+      }))
+      .filter((row) => row.distance_km !== null && row.distance_km <= maxKm)
+      .sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
+
+    total = withDist.length;
+    items = withDist.slice((page - 1) * limit, page * limit);
+  } else {
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) as cnt FROM companies c ${whereSql}`)
+      .bind(...params)
+      .first<{ cnt: number }>();
+    total = countRow?.cnt ?? 0;
+
+    const offset = (page - 1) * limit;
+    const res = await db
+      .prepare(
+        `SELECT c.* FROM companies c ${whereSql}
+         ORDER BY
+           CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,
+           CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END,
+           c.updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(...params, limit, offset)
+      .all<Company>();
+    items = res.results;
+  }
+
+  // Hydrate primary contacts in one parameterized query (<= 50 params)
+  if (items.length > 0) {
+    const ids = items.map((i) => i.id);
+    const placeholders = ids.map(() => '?').join(',');
+    const contactsRes = await db
+      .prepare(
+        `SELECT * FROM company_contacts WHERE company_id IN (${placeholders})
+         ORDER BY is_primary DESC, created_at ASC`
+      )
+      .bind(...ids)
+      .all<CompanyContact>();
+
+    const byCompany = new Map<string, CompanyContact[]>();
+    for (const ct of contactsRes.results) {
+      const list = byCompany.get(ct.company_id) ?? [];
+      list.push(ct);
+      byCompany.set(ct.company_id, list);
+    }
+
+    items = items.map((item) => {
+      const cts = byCompany.get(item.id) ?? [];
+      const phones = cts.filter((x) => x.contact_type === 'phone');
+      const emails = cts.filter((x) => x.contact_type === 'email');
+      const mobileFirst = phones.find((p) => p.phone_type === 'mobile') ?? phones[0];
+      const phoneTypes = Array.from(
+        new Set(phones.map((p) => p.phone_type).filter((t): t is PhoneType => Boolean(t)))
+      );
+      return {
+        ...item,
+        contacts: cts,
+        primary_phone: mobileFirst?.value ?? null,
+        primary_phone_type: mobileFirst?.phone_type ?? null,
+        primary_email: emails[0]?.value ?? null,
+        phone_types: phoneTypes,
+      };
+    });
+  }
+
+  return c.json({
+    items,
+    total,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  });
+});
+
+// --- Create Company (Manual Add + Deduplication Check) ---
+companiesRouter.post('/', async (c) => {
+  const body = await c.req.json<Record<string, unknown>>();
+  const nameAr = typeof body.name_ar === 'string' ? body.name_ar.trim() : '';
+  const nameEn = typeof body.name_en === 'string' ? body.name_en.trim() : '';
+  const nameDisplay = (typeof body.name_display === 'string' && body.name_display.trim()) || nameAr || nameEn;
+
+  if (!nameDisplay) {
+    return c.json({ error: 'اسم الشركة مطلوب (بالعربي أو الإنجليزي)' }, 400);
+  }
+
+  const companyClass = VALID_CLASSES.has(String(body.company_class)) ? String(body.company_class) : 'A';
+  const hasDev = VALID_HAS_DEV.has(String(body.has_developers)) ? String(body.has_developers) : 'unknown';
+  const crNumber = typeof body.cr_number === 'string' ? body.cr_number.trim() || null : null;
+  const website = typeof body.website === 'string' ? body.website.trim() || null : null;
+  const domain = extractDomain(website);
+  const district = typeof body.district === 'string' ? body.district.trim() || null : null;
+  const address = typeof body.address === 'string' ? body.address.trim() || null : null;
+  const category = typeof body.category === 'string' ? body.category.trim() || null : null;
+  const specialty = typeof body.specialty === 'string' ? body.specialty.trim() || null : null;
+  const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
+  const sourceType = typeof body.source_type === 'string' ? body.source_type.trim() || 'manual' : 'manual';
+  const sourceUrl = typeof body.source_url === 'string' ? body.source_url.trim() || null : null;
+  const lat = typeof body.lat === 'number' && !Number.isNaN(body.lat) ? body.lat : null;
+  const lng = typeof body.lng === 'number' && !Number.isNaN(body.lng) ? body.lng : null;
+  const force = Boolean(body.force);
+
+  const phonesRaw = Array.isArray(body.phones) ? body.phones : typeof body.phone === 'string' && body.phone ? [body.phone] : [];
+  const emailsRaw = Array.isArray(body.emails) ? body.emails : typeof body.email === 'string' && body.email ? [body.email] : [];
+
+  const normPhones = phonesRaw
+    .map((p) => (typeof p === 'string' ? normalizeSaudiPhone(p) : null))
+    .filter((p): p is string => Boolean(p));
+  const normEmails = emailsRaw
+    .map((e) => (typeof e === 'string' && e.includes('@') ? e.trim().toLowerCase() : null))
+    .filter((e): e is string => Boolean(e));
+
+  const nameNormalized = normalizeText(`${nameAr} ${nameEn} ${nameDisplay}`);
+  const db = c.env.DB;
+
+  // Deduplication check before saving (CR -> domain -> phone -> exact normalized name)
+  if (!force) {
+    const dupConds: string[] = [];
+    const dupParams: unknown[] = [];
+    if (crNumber) {
+      dupConds.push(`cr_number = ?`);
+      dupParams.push(crNumber);
+    }
+    if (domain) {
+      dupConds.push(`domain = ?`);
+      dupParams.push(domain);
+    }
+    if (nameNormalized) {
+      dupConds.push(`name_normalized = ?`);
+      dupParams.push(nameNormalized);
+    }
+    if (dupConds.length > 0) {
+      const existing = await db
+        .prepare(`SELECT id, name_display, district, cr_number, domain FROM companies WHERE ${dupConds.join(' OR ')} LIMIT 5`)
+        .bind(...dupParams)
+        .all();
+      if (existing.results.length > 0) {
+        return c.json({ error: 'توجد شركة مشابهة مسبقاً', duplicates: existing.results }, 409);
+      }
+    }
+    if (normPhones.length > 0) {
+      const ph = normPhones[0];
+      const existingByPhone = await db
+        .prepare(
+          `SELECT c.id, c.name_display, c.district FROM companies c
+           JOIN company_contacts cc ON cc.company_id = c.id
+           WHERE cc.contact_type = 'phone' AND cc.value = ? LIMIT 3`
+        )
+        .bind(ph)
+        .all();
+      if (existingByPhone.results.length > 0) {
+        return c.json({ error: 'رقم الهاتف مسجل لشركة أخرى', duplicates: existingByPhone.results }, 409);
+      }
+    }
+  }
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO companies (
+          id, name_ar, name_en, name_display, name_normalized, category, specialty,
+          company_class, class_override, filter_reason, cr_number, district, address,
+          lat, lng, coords_source, website, domain, has_developers, pipeline_status,
+          notes, source_type, source_url, fetched_at, last_verified, edited_fields,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'manual_add', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, '[]', ?, ?)`
+      )
+      .bind(
+        id, nameAr || null, nameEn || null, nameDisplay, nameNormalized, category, specialty,
+        companyClass, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
+        website, domain, hasDev, notes, sourceType, sourceUrl, now, now, now, now
+      ),
+  ];
+
+  normPhones.forEach((ph, idx) => {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO company_contacts (
+            id, company_id, contact_type, value, phone_type, is_primary,
+            source_type, source_url, fetched_at, last_verified, created_at, updated_at
+          ) VALUES (?, ?, 'phone', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(crypto.randomUUID(), id, ph, classifySaudiPhone(ph), idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
+    );
+  });
+
+  normEmails.forEach((em, idx) => {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO company_contacts (
+            id, company_id, contact_type, value, phone_type, is_primary,
+            source_type, source_url, fetched_at, last_verified, created_at, updated_at
+          ) VALUES (?, ?, 'email', ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(crypto.randomUUID(), id, em, idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
+    );
+  });
+
+  await db.batch(stmts);
+  return c.json({ id, name_display: nameDisplay }, 201);
+});
+
+// --- Chunked CSV Import (up to 25 rows/request, upserts by source_id, preserves edited_fields) ---
+companiesRouter.post('/import-chunk', async (c) => {
+  const body = await c.req.json<{ rows?: Record<string, string>[] }>();
+  const rows = body.rows ?? [];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return c.json({ error: 'لا توجد صفوف للاستيراد' }, 400);
+  }
+  if (rows.length > 25) {
+    return c.json({ error: 'الحد الأقصى 25 صف في الدفعة الواحدة (التزاماً بحدود D1 المجانية)' }, 400);
+  }
+
+  const db = c.env.DB;
+  const now = nowIso();
+
+  // Lookup existing companies by source_id in one query
+  const sourceIds = rows.map((r) => (r.source_id || '').trim()).filter(Boolean);
+  const existingMap = new Map<string, Company>();
+  if (sourceIds.length > 0) {
+    const placeholders = sourceIds.map(() => '?').join(',');
+    const existingRes = await db
+      .prepare(`SELECT * FROM companies WHERE source_id IN (${placeholders})`)
+      .bind(...sourceIds)
+      .all<Company>();
+    for (const row of existingRes.results) {
+      if (row.source_id) existingMap.set(row.source_id, row);
+    }
+  }
+
+  let inserted = 0;
+  let updated = 0;
+  let skipped = 0;
+  const stmts: D1PreparedStatement[] = [];
+
+  for (const r of rows) {
+    const name = (r.name || '').trim();
+    if (!name) {
+      skipped++;
+      continue;
+    }
+
+    const cls = VALID_CLASSES.has((r.class || '').trim()) ? (r.class || '').trim() : 'B';
+    const category = (r.category || '').trim() || null;
+    const address = (r.address || '').trim() || null;
+    const lat = r.lat !== undefined && r.lat !== '' && !Number.isNaN(Number(r.lat)) ? Number(r.lat) : null;
+    const lng = r.lng !== undefined && r.lng !== '' && !Number.isNaN(Number(r.lng)) ? Number(r.lng) : null;
+    const confidence = r.confidence !== undefined && r.confidence !== '' && !Number.isNaN(Number(r.confidence)) ? Number(r.confidence) : null;
+    const lowConf = r.low_confidence === '1' || (confidence !== null && confidence < 0.5) ? 1 : 0;
+    const filterReason = (r.filter_reason || '').trim() || null;
+    const sourceType = (r.source_type || '').trim() || 'csv';
+    const sourceUrl = (r.source_url || '').trim() || null;
+    const sourceId = (r.source_id || '').trim() || null;
+    const fetchedAt = (r.fetched_at || '').trim() || now;
+
+    const websites = splitMulti(r.websites);
+    const primaryWebsite = websites[0] ?? null;
+    const domain = extractDomain(primaryWebsite);
+    const isArabicName = /[\u0600-\u06ff]/.test(name);
+    const nameAr = isArabicName ? name : null;
+    const nameEn = !isArabicName ? name : null;
+    const nameNorm = normalizeText(name);
+
+    const existing = sourceId ? existingMap.get(sourceId) : undefined;
+    let companyId: string;
+
+    if (existing) {
+      companyId = existing.id;
+      let edited: string[] = [];
+      try {
+        edited = JSON.parse(existing.edited_fields || '[]');
+      } catch {
+        edited = [];
+      }
+      const editedSet = new Set(edited);
+
+      // Never overwrite any field the user edited!
+      const nextNameDisplay = editedSet.has('name_display') ? existing.name_display : name;
+      const nextNameAr = editedSet.has('name_ar') ? existing.name_ar : (existing.name_ar || nameAr);
+      const nextNameEn = editedSet.has('name_en') ? existing.name_en : (existing.name_en || nameEn);
+      const nextCategory = editedSet.has('category') ? existing.category : category;
+      const nextClass = editedSet.has('company_class') || existing.class_override ? existing.company_class : cls;
+      const nextAddress = editedSet.has('address') ? existing.address : (address || existing.address);
+      const nextLat = editedSet.has('lat') || existing.coords_source === 'gps_visit' ? existing.lat : (lat ?? existing.lat);
+      const nextLng = editedSet.has('lng') || existing.coords_source === 'gps_visit' ? existing.lng : (lng ?? existing.lng);
+      const nextWebsite = editedSet.has('website') ? existing.website : (primaryWebsite || existing.website);
+      const nextDomain = extractDomain(nextWebsite) || existing.domain;
+      const nextNorm = normalizeText(`${nextNameAr ?? ''} ${nextNameEn ?? ''} ${nextNameDisplay}`);
+
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE companies SET
+              name_ar = ?, name_en = ?, name_display = ?, name_normalized = ?,
+              category = ?, company_class = ?, address = ?, lat = ?, lng = ?,
+              website = ?, domain = ?, confidence = ?, low_confidence = ?,
+              filter_reason = COALESCE(?, filter_reason),
+              source_type = ?, source_url = ?, fetched_at = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(
+            nextNameAr, nextNameEn, nextNameDisplay, nextNorm,
+            nextCategory, nextClass, nextAddress, nextLat, nextLng,
+            nextWebsite, nextDomain, confidence ?? existing.confidence, lowConf,
+            filterReason, sourceType, sourceUrl, fetchedAt, now, companyId
+          )
+      );
+      updated++;
+    } else {
+      companyId = crypto.randomUUID();
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO companies (
+              id, name_ar, name_en, name_display, name_normalized, category,
+              company_class, filter_reason, address, lat, lng, coords_source,
+              website, domain, has_developers, pipeline_status, confidence, low_confidence,
+              source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+          )
+          .bind(
+            companyId, nameAr, nameEn, name, nameNorm, category,
+            cls, filterReason, address, lat, lng, lat !== null ? sourceType : null,
+            primaryWebsite, domain, confidence, lowConf,
+            sourceType, sourceUrl, sourceId, fetchedAt, now, now
+          )
+      );
+      inserted++;
+    }
+
+    // Contacts (INSERT OR IGNORE so we never clobber user-edited contact owner/consent)
+    const phones = splitMulti(r.phones)
+      .map((p) => normalizeSaudiPhone(p))
+      .filter((p): p is string => Boolean(p));
+    for (let i = 0; i < Math.min(phones.length, 4); i++) {
+      const ph = phones[i];
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO company_contacts (
+              id, company_id, contact_type, value, phone_type, is_primary,
+              source_type, source_url, fetched_at, created_at, updated_at
+            ) VALUES (?, ?, 'phone', ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(crypto.randomUUID(), companyId, ph, classifySaudiPhone(ph), i === 0 ? 1 : 0, sourceType, sourceUrl, fetchedAt, now, now)
+      );
+    }
+
+    const emails = splitMulti(r.emails)
+      .map((e) => e.toLowerCase())
+      .filter((e) => e.includes('@'));
+    for (let i = 0; i < Math.min(emails.length, 3); i++) {
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO company_contacts (
+              id, company_id, contact_type, value, phone_type, is_primary,
+              source_type, source_url, fetched_at, created_at, updated_at
+            ) VALUES (?, ?, 'email', ?, NULL, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(crypto.randomUUID(), companyId, emails[i], i === 0 ? 1 : 0, sourceType, sourceUrl, fetchedAt, now, now)
+      );
+    }
+  }
+
+  // Execute in safe D1 batches (<= 45 statements per batch)
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
+  }
+
+  return c.json({ inserted, updated, skipped });
+});
+
+// --- Company Detail ---
+companiesRouter.get('/:id', async (c) => {
+  const id = c.req.param('id');
+  const db = c.env.DB;
+
+  const [compRes, contactsRes, callsRes, visitsRes, msgsRes] = await db.batch([
+    db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id),
+    db.prepare(`SELECT * FROM company_contacts WHERE company_id = ? ORDER BY is_primary DESC, created_at ASC`).bind(id),
+    db.prepare(`SELECT * FROM calls WHERE company_id = ? ORDER BY called_at DESC LIMIT 50`).bind(id),
+    db.prepare(`SELECT * FROM visits WHERE company_id = ? ORDER BY visited_at DESC LIMIT 50`).bind(id),
+    db.prepare(`SELECT * FROM messages WHERE company_id = ? ORDER BY sent_at DESC LIMIT 50`).bind(id),
+  ]);
+
+  const company = compRes.results[0] as Company | undefined;
+  if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
+  return c.json({
+    company,
+    contacts: contactsRes.results,
+    calls: callsRes.results,
+    visits: visitsRes.results,
+    messages: msgsRes.results,
+  });
+});
+
+// --- Update Company (tracks edited_fields so re-import never overwrites) ---
+companiesRouter.patch('/:id', async (c) => {
+  const id = c.req.param('id');
+  const db = c.env.DB;
+  const existing = await db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id).first<Company>();
+  if (!existing) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
+  const body = await c.req.json<Record<string, unknown>>();
+  const editableFields = [
+    'name_ar', 'name_en', 'name_display', 'category', 'specialty',
+    'company_class', 'filter_reason', 'cr_number', 'district', 'address',
+    'lat', 'lng', 'coords_source', 'website', 'has_developers',
+    'pipeline_status', 'do_not_contact', 'notes', 'next_follow_up_at', 'last_verified',
+  ] as const;
+
+  let edited: string[] = [];
+  try {
+    edited = JSON.parse(existing.edited_fields || '[]');
+  } catch {
+    edited = [];
+  }
+  const editedSet = new Set(edited);
+
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  for (const field of editableFields) {
+    if (!(field in body)) continue;
+    let val = body[field];
+
+    if (field === 'company_class' && !VALID_CLASSES.has(String(val))) {
+      return c.json({ error: 'تصنيف غير صالح' }, 400);
+    }
+    if (field === 'pipeline_status' && !VALID_STATUSES.has(String(val))) {
+      return c.json({ error: 'حالة غير صالحة' }, 400);
+    }
+    if (field === 'has_developers' && !VALID_HAS_DEV.has(String(val))) {
+      return c.json({ error: 'قيمة غير صالحة لحقل المطورين' }, 400);
+    }
+    if (field === 'do_not_contact') {
+      val = val ? 1 : 0;
+    }
+
+    updates.push(`${field} = ?`);
+    params.push(val === '' ? null : val);
+    editedSet.add(field);
+
+    if (field === 'company_class') {
+      updates.push(`class_override = 1`);
+    }
+    if (field === 'website') {
+      updates.push(`domain = ?`);
+      params.push(extractDomain(typeof val === 'string' ? val : null));
+    }
+  }
+
+  if (updates.length === 0) {
+    return c.json({ ok: true });
+  }
+
+  // Recompute name_normalized if any name changed
+  if ('name_ar' in body || 'name_en' in body || 'name_display' in body) {
+    const na = ('name_ar' in body ? String(body.name_ar ?? '') : existing.name_ar ?? '');
+    const ne = ('name_en' in body ? String(body.name_en ?? '') : existing.name_en ?? '');
+    const nd = ('name_display' in body ? String(body.name_display ?? '') : existing.name_display ?? '') || na || ne;
+    updates.push(`name_normalized = ?`);
+    params.push(normalizeText(`${na} ${ne} ${nd}`));
+  }
+
+  updates.push(`edited_fields = ?`, `updated_at = ?`);
+  params.push(JSON.stringify(Array.from(editedSet)), nowIso(), id);
+
+  await db.prepare(`UPDATE companies SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
+  const updated = await db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id).first<Company>();
+  return c.json({ company: updated });
+});
+
+// --- Delete Company ---
+companiesRouter.delete('/:id', async (c) => {
+  const id = c.req.param('id');
+  await c.env.DB.prepare(`DELETE FROM companies WHERE id = ?`).bind(id).run();
+  return c.json({ deleted: true });
+});
+
+// --- Add Contact (phone/email) ---
+companiesRouter.post('/:id/contacts', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const contactType = body.contact_type === 'email' ? 'email' : 'phone';
+  const rawVal = typeof body.value === 'string' ? body.value.trim() : '';
+
+  if (!rawVal) return c.json({ error: 'القيمة مطلوبة' }, 400);
+
+  let value = rawVal;
+  let phoneType: PhoneType | null = null;
+
+  if (contactType === 'phone') {
+    const norm = normalizeSaudiPhone(rawVal);
+    if (!norm) return c.json({ error: 'صيغة رقم الهاتف غير صحيحة (استخدم صيغة سعودية مثل 05XXXXXXXX أو +966...)' }, 400);
+    value = norm;
+    phoneType = classifySaudiPhone(norm);
+  } else {
+    value = rawVal.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      return c.json({ error: 'صيغة البريد الإلكتروني غير صحيحة' }, 400);
+    }
+  }
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const consent = body.whatsapp_consent ? 1 : 0;
+
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO company_contacts (
+        id, company_id, contact_type, value, phone_type, owner_name, owner_role,
+        is_primary, whatsapp_consent, whatsapp_consent_at,
+        source_type, source_url, fetched_at, last_verified, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        id,
+        companyId,
+        contactType,
+        value,
+        phoneType,
+        typeof body.owner_name === 'string' ? body.owner_name.trim() || null : null,
+        typeof body.owner_role === 'string' ? body.owner_role.trim() || null : null,
+        body.is_primary ? 1 : 0,
+        consent,
+        consent ? now : null,
+        typeof body.source_type === 'string' ? body.source_type.trim() || 'manual' : 'manual',
+        typeof body.source_url === 'string' ? body.source_url.trim() || null : null,
+        now,
+        now,
+        now,
+        now
+      )
+      .run();
+  } catch {
+    return c.json({ error: 'جهة الاتصال هذه مسجلة بالفعل لهذه الشركة' }, 409);
+  }
+
+  const contact = await c.env.DB.prepare(`SELECT * FROM company_contacts WHERE id = ?`).bind(id).first<CompanyContact>();
+  return c.json({ contact }, 201);
+});
+
+// --- Update Contact ---
+companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
+  const { id: companyId, contactId } = c.req.param();
+  const body = await c.req.json<Record<string, unknown>>();
+  const now = nowIso();
+
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  if ('owner_name' in body) {
+    updates.push(`owner_name = ?`);
+    params.push(typeof body.owner_name === 'string' ? body.owner_name.trim() || null : null);
+  }
+  if ('owner_role' in body) {
+    updates.push(`owner_role = ?`);
+    params.push(typeof body.owner_role === 'string' ? body.owner_role.trim() || null : null);
+  }
+  if ('is_primary' in body) {
+    updates.push(`is_primary = ?`);
+    params.push(body.is_primary ? 1 : 0);
+  }
+  if ('whatsapp_consent' in body) {
+    const consent = body.whatsapp_consent ? 1 : 0;
+    updates.push(`whatsapp_consent = ?`, `whatsapp_consent_at = ?`);
+    params.push(consent, consent ? now : null);
+  }
+  if (body.mark_verified) {
+    updates.push(`last_verified = ?`);
+    params.push(now);
+  }
+
+  if (updates.length === 0) return c.json({ ok: true });
+  updates.push(`updated_at = ?`);
+  params.push(now, contactId, companyId);
+
+  await c.env.DB.prepare(
+    `UPDATE company_contacts SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`
+  )
+    .bind(...params)
+    .run();
+
+  const contact = await c.env.DB.prepare(`SELECT * FROM company_contacts WHERE id = ?`).bind(contactId).first<CompanyContact>();
+  return c.json({ contact });
+});
+
+// --- Delete Contact ---
+companiesRouter.delete('/:id/contacts/:contactId', async (c) => {
+  const { id: companyId, contactId } = c.req.param();
+  await c.env.DB.prepare(`DELETE FROM company_contacts WHERE id = ? AND company_id = ?`)
+    .bind(contactId, companyId)
+    .run();
+  return c.json({ deleted: true });
+});

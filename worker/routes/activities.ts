@@ -1,0 +1,266 @@
+import { Hono } from 'hono';
+import type { WorkerEnv } from '../auth';
+
+export const activitiesRouter = new Hono<{ Bindings: WorkerEnv }>();
+
+const VALID_CALL_OUTCOMES = new Set([
+  'no_answer', 'wrong_number', 'visit_welcomed', 'send_email', 'call_later', 'no_openings',
+]);
+const VALID_VISIT_OUTCOMES = new Set([
+  'interested', 'no_openings', 'hopeless', 'visit_later', 'worth_researching',
+]);
+
+// Max 200KB photo (base64 data URL is ~1.37x raw bytes => ~280,000 chars)
+const MAX_PHOTO_CHARS = 285_000;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+// --- Today Dashboard ---
+activitiesRouter.get('/today', async (c) => {
+  const db = c.env.DB;
+  // End of today in Asia/Riyadh (UTC+3)
+  const riyadhNow = new Date(Date.now() + 3 * 3600 * 1000);
+  const endOfTodayRiyadh = new Date(
+    Date.UTC(riyadhNow.getUTCFullYear(), riyadhNow.getUTCMonth(), riyadhNow.getUTCDate(), 23, 59, 59) - 3 * 3600 * 1000
+  ).toISOString();
+
+  const [followUpsRes, scheduledRes, statsRes, recentCallsRes, recentVisitsRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT id, name_display, company_class, district, pipeline_status, next_follow_up_at, last_contact_at
+         FROM companies
+         WHERE company_class != 'excluded' AND do_not_contact = 0
+           AND next_follow_up_at IS NOT NULL AND next_follow_up_at <= ?
+         ORDER BY next_follow_up_at ASC LIMIT 30`
+      )
+      .bind(endOfTodayRiyadh),
+    db
+      .prepare(
+        `SELECT id, name_display, company_class, district, address, lat, lng, next_follow_up_at
+         FROM companies
+         WHERE company_class != 'excluded' AND pipeline_status = 'visit_scheduled'
+         ORDER BY COALESCE(next_follow_up_at, updated_at) ASC LIMIT 20`
+      ),
+    db.prepare(`
+      SELECT
+        SUM(CASE WHEN company_class IN ('A','B') THEN 1 ELSE 0 END) as active_total,
+        SUM(CASE WHEN company_class = 'A' THEN 1 ELSE 0 END) as class_a,
+        SUM(CASE WHEN company_class = 'B' THEN 1 ELSE 0 END) as class_b,
+        SUM(CASE WHEN pipeline_status = 'new' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_new,
+        SUM(CASE WHEN pipeline_status = 'called' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_called,
+        SUM(CASE WHEN pipeline_status = 'visit_scheduled' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_scheduled,
+        SUM(CASE WHEN pipeline_status = 'visited' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_visited,
+        SUM(CASE WHEN pipeline_status = 'follow_up' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_followup
+      FROM companies
+    `),
+    db.prepare(
+      `SELECT cl.*, c.name_display as company_name
+       FROM calls cl JOIN companies c ON c.id = cl.company_id
+       ORDER BY cl.called_at DESC LIMIT 8`
+    ),
+    db.prepare(
+      `SELECT v.id, v.company_id, v.outcome, v.met_person, v.cv_handed, v.visited_at, c.name_display as company_name
+       FROM visits v JOIN companies c ON c.id = v.company_id
+       ORDER BY v.visited_at DESC LIMIT 8`
+    ),
+  ]);
+
+  return c.json({
+    dueFollowUps: followUpsRes.results,
+    scheduledVisits: scheduledRes.results,
+    stats: statsRes.results[0] ?? {},
+    recentCalls: recentCallsRes.results,
+    recentVisits: recentVisitsRes.results,
+  });
+});
+
+// --- Log a Call ---
+activitiesRouter.post('/companies/:id/calls', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const outcome = String(body.outcome ?? '');
+
+  if (!VALID_CALL_OUTCOMES.has(outcome)) {
+    return c.json({ error: 'نتيجة المكالمة غير صالحة' }, 400);
+  }
+
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT id, pipeline_status FROM companies WHERE id = ?`)
+    .bind(companyId)
+    .first<{ id: string; pipeline_status: string }>();
+  if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const contactId = typeof body.contact_id === 'string' && body.contact_id ? body.contact_id : null;
+  const contactPerson = typeof body.contact_person === 'string' ? body.contact_person.trim() || null : null;
+  const contactRole = typeof body.contact_role === 'string' ? body.contact_role.trim() || null : null;
+  const appointmentAt = typeof body.appointment_at === 'string' && body.appointment_at.trim() ? body.appointment_at.trim() : null;
+  const waConsent = body.whatsapp_consent ? 1 : 0;
+  const waConsentAt = waConsent ? now : null;
+  const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
+  const calledAt = typeof body.called_at === 'string' && body.called_at ? body.called_at : now;
+
+  let nextStatus = company.pipeline_status;
+  if (outcome === 'visit_welcomed') {
+    nextStatus = 'visit_scheduled';
+  } else if (company.pipeline_status === 'new') {
+    nextStatus = 'called';
+  }
+
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO calls (
+          id, company_id, contact_id, outcome, contact_person, contact_role,
+          appointment_at, whatsapp_consent, whatsapp_consent_at, notes, called_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, companyId, contactId, outcome, contactPerson, contactRole, appointmentAt, waConsent, waConsentAt, notes, calledAt, now),
+    db
+      .prepare(
+        `UPDATE companies SET
+          pipeline_status = ?,
+          last_contact_at = ?,
+          next_follow_up_at = COALESCE(?, next_follow_up_at),
+          updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(nextStatus, calledAt, appointmentAt, now, companyId),
+  ];
+
+  if (contactId && (waConsent || contactPerson || contactRole)) {
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE company_contacts SET
+            whatsapp_consent = CASE WHEN ? = 1 THEN 1 ELSE whatsapp_consent END,
+            whatsapp_consent_at = CASE WHEN ? = 1 THEN ? ELSE whatsapp_consent_at END,
+            owner_name = COALESCE(?, owner_name),
+            owner_role = COALESCE(?, owner_role),
+            last_verified = ?,
+            updated_at = ?
+           WHERE id = ? AND company_id = ?`
+        )
+        .bind(waConsent, waConsent, now, contactPerson, contactRole, now, now, contactId, companyId)
+    );
+  }
+
+  await db.batch(stmts);
+  return c.json({ id, pipeline_status: nextStatus }, 201);
+});
+
+activitiesRouter.delete('/companies/:id/calls/:callId', async (c) => {
+  const { id, callId } = c.req.param();
+  await c.env.DB.prepare(`DELETE FROM calls WHERE id = ? AND company_id = ?`).bind(callId, id).run();
+  return c.json({ deleted: true });
+});
+
+// --- Log a Visit (under 30 seconds!) ---
+activitiesRouter.post('/companies/:id/visits', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const outcome = String(body.outcome ?? '');
+
+  if (!VALID_VISIT_OUTCOMES.has(outcome)) {
+    return c.json({ error: 'نتيجة الزيارة غير صالحة' }, 400);
+  }
+
+  const photoData = typeof body.photo_data === 'string' && body.photo_data.trim() ? body.photo_data.trim() : null;
+  if (photoData && photoData.length > MAX_PHOTO_CHARS) {
+    return c.json({ error: 'حجم الصورة يتجاوز الحد الأقصى (200 كيلوبايت)' }, 400);
+  }
+
+  const db = c.env.DB;
+  const company = await db.prepare(`SELECT id FROM companies WHERE id = ?`).bind(companyId).first();
+  if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const metPerson = typeof body.met_person === 'string' ? body.met_person.trim() || null : null;
+  const metRole = typeof body.met_role === 'string' ? body.met_role.trim() || null : null;
+  const techStack = typeof body.tech_stack === 'string' ? body.tech_stack.trim() || null : null;
+  const cvHanded = body.cv_handed ? 1 : 0;
+  const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
+  const followUpDate = typeof body.follow_up_date === 'string' && body.follow_up_date.trim() ? body.follow_up_date.trim() : null;
+  const visitedAt = typeof body.visited_at === 'string' && body.visited_at ? body.visited_at : now;
+
+  const nextStatus = followUpDate ? 'follow_up' : 'visited';
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO visits (
+          id, company_id, outcome, met_person, met_role, tech_stack,
+          cv_handed, notes, photo_data, follow_up_date, visited_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, companyId, outcome, metPerson, metRole, techStack, cvHanded, notes, photoData, followUpDate, visitedAt, now),
+    db
+      .prepare(
+        `UPDATE companies SET
+          pipeline_status = ?,
+          last_contact_at = ?,
+          next_follow_up_at = COALESCE(?, next_follow_up_at),
+          updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(nextStatus, visitedAt, followUpDate, now, companyId),
+  ]);
+
+  return c.json({ id, pipeline_status: nextStatus }, 201);
+});
+
+activitiesRouter.delete('/companies/:id/visits/:visitId', async (c) => {
+  const { id, visitId } = c.req.param();
+  await c.env.DB.prepare(`DELETE FROM visits WHERE id = ? AND company_id = ?`).bind(visitId, id).run();
+  return c.json({ deleted: true });
+});
+
+// --- Log an Outreach Message (WhatsApp / Email) ---
+activitiesRouter.post('/companies/:id/messages', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const channel = body.channel === 'email' ? 'email' : 'whatsapp';
+  const recipient = typeof body.recipient === 'string' ? body.recipient.trim() : '';
+  const msgBody = typeof body.body === 'string' ? body.body.trim() : '';
+
+  if (!recipient || !msgBody) {
+    return c.json({ error: 'المستلم ونص الرسالة مطلوبان' }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const db = c.env.DB;
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO messages (
+          id, company_id, contact_id, channel, recipient, template_id,
+          cv_id, subject, body, consent_present, sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        companyId,
+        typeof body.contact_id === 'string' ? body.contact_id || null : null,
+        channel,
+        recipient,
+        typeof body.template_id === 'string' ? body.template_id || null : null,
+        typeof body.cv_id === 'string' ? body.cv_id || null : null,
+        typeof body.subject === 'string' ? body.subject.trim() || null : null,
+        msgBody,
+        body.consent_present ? 1 : 0,
+        now
+      ),
+    db
+      .prepare(`UPDATE companies SET last_contact_at = ?, updated_at = ? WHERE id = ?`)
+      .bind(now, now, companyId),
+  ]);
+
+  return c.json({ id, sent_at: now }, 201);
+});

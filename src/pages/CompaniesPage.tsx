@@ -1,0 +1,895 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ClipboardPaste,
+  Filter,
+  LocateFixed,
+  Navigation,
+  Phone,
+  Plus,
+  Search,
+  Upload,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
+} from 'lucide-react';
+import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
+import type { Company, PhoneType } from '../../shared/types';
+import {
+  JEDDAH_DISTRICTS,
+  PHONE_TYPE_LABELS,
+  PIPELINE_LABELS,
+  classifySaudiPhone,
+  normalizeSaudiPhone,
+} from '../../shared/utils';
+
+interface CompaniesPageProps {
+  onOpenCompany: (id: string) => void;
+  initialOpenAdd?: boolean;
+  onConsumedOpenAdd?: () => void;
+}
+
+interface ListResponse {
+  items: Company[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd }: CompaniesPageProps) {
+  const [items, setItems] = useState<Company[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters
+  const [q, setQ] = useState('');
+  const [cls, setCls] = useState('active');
+  const [status, setStatus] = useState('');
+  const [district, setDistrict] = useState('');
+  const [hasDev, setHasDev] = useState('');
+  const [hasPhone, setHasPhone] = useState('');
+  const [hasEmail, setHasEmail] = useState('');
+  const [phoneType, setPhoneType] = useState<'' | PhoneType>('');
+  const [lastContact, setLastContact] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
+
+  // Geolocation (Nearest to me)
+  const [geo, setGeo] = useState<{ lat: number; lng: number; maxKm: number } | null>(null);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+
+  // Modals
+  const [showAdd, setShowAdd] = useState(Boolean(initialOpenAdd));
+  const [addMode, setAddMode] = useState<'manual' | 'paste'>('manual');
+  const [pasteText, setPasteText] = useState('');
+  const [addForm, setAddForm] = useState(() =>
+    loadDraft('new_company', {
+      name_ar: '',
+      name_en: '',
+      company_class: 'A',
+      district: '',
+      address: '',
+      phone: '',
+      email: '',
+      website: '',
+      cr_number: '',
+      specialty: '',
+      has_developers: 'unknown',
+      source_type: 'manual',
+      notes: '',
+    })
+  );
+  const [addSaving, setAddSaving] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [dupWarning, setDupWarning] = useState<{ id: string; name_display: string }[] | null>(null);
+
+  // CSV Import Modal
+  const [showImport, setShowImport] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number; inserted: number; updated: number; running: boolean; error?: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialOpenAdd) {
+      setShowAdd(true);
+      onConsumedOpenAdd?.();
+    }
+  }, [initialOpenAdd, onConsumedOpenAdd]);
+
+  useEffect(() => {
+    saveDraft('new_company', addForm);
+  }, [addForm]);
+
+  const fetchList = async (targetPage = page) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const sp = new URLSearchParams();
+      sp.set('page', String(targetPage));
+      sp.set('limit', '25');
+      sp.set('class', cls);
+      if (q.trim()) sp.set('q', q.trim());
+      if (status) sp.set('status', status);
+      if (district) sp.set('district', district);
+      if (hasDev) sp.set('has_developers', hasDev);
+      if (hasPhone) sp.set('has_phone', hasPhone);
+      if (hasEmail) sp.set('has_email', hasEmail);
+      if (phoneType) sp.set('phone_type', phoneType);
+      if (lastContact) sp.set('last_contact', lastContact);
+      if (geo) {
+        sp.set('lat', String(geo.lat));
+        sp.set('lng', String(geo.lng));
+        sp.set('max_km', String(geo.maxKm));
+      }
+
+      const res = await apiFetch<ListResponse>(`/api/companies?${sp.toString()}`);
+      setItems(res.items);
+      setTotal(res.total);
+      setPage(res.page);
+      setTotalPages(res.totalPages);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحميل قائمة الشركات');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Debounced instant search & filter refresh
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fetchList(1);
+    }, 180);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, cls, status, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, geo]);
+
+  const handleNearestMe = () => {
+    if (geo) {
+      setGeo(null);
+      setGeoError(null);
+      return;
+    }
+    if (!navigator.geolocation) {
+      setGeoError('المتصفح لا يدعم تحديد الموقع — يمكنك اختيار الحي من الفلاتر.');
+      setShowFilters(true);
+      return;
+    }
+    setGeoLoading(true);
+    setGeoError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude, maxKm: 15 });
+        setGeoLoading(false);
+      },
+      () => {
+        setGeoLoading(false);
+        setGeoError('تم رفض صلاحية الموقع — اختر الحي من الفلاتر أدناه.');
+        setShowFilters(true);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleParsePaste = () => {
+    const parsed = parsePastedText(pasteText);
+    setAddForm((prev) => ({
+      ...prev,
+      name_ar: /[\u0600-\u06ff]/.test(parsed.suggestedName) ? parsed.suggestedName : prev.name_ar,
+      name_en: !/[\u0600-\u06ff]/.test(parsed.suggestedName) ? parsed.suggestedName : prev.name_en,
+      phone: parsed.phones[0] ?? prev.phone,
+      email: parsed.emails[0] ?? prev.email,
+      website: parsed.website || prev.website,
+      cr_number: parsed.crNumber || prev.cr_number,
+      notes: parsed.notes,
+      source_type: 'manual_paste',
+    }));
+    setAddMode('manual');
+  };
+
+  const handleCreateCompany = async (force = false) => {
+    setAddSaving(true);
+    setAddError(null);
+    setDupWarning(null);
+    try {
+      const res = await apiFetch<{ id: string }>('/api/companies', {
+        method: 'POST',
+        body: JSON.stringify({ ...addForm, force }),
+      });
+      clearDraft('new_company');
+      setAddForm({
+        name_ar: '', name_en: '', company_class: 'A', district: '', address: '',
+        phone: '', email: '', website: '', cr_number: '', specialty: '',
+        has_developers: 'unknown', source_type: 'manual', notes: '',
+      });
+      setShowAdd(false);
+      onOpenCompany(res.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.data && typeof err.data === 'object' && 'duplicates' in err.data) {
+        setDupWarning((err.data as { duplicates: { id: string; name_display: string }[] }).duplicates);
+        setAddError(err.message);
+      } else {
+        setAddError(err instanceof Error ? err.message : 'تعذر حفظ الشركة');
+      }
+    } finally {
+      setAddSaving(false);
+    }
+  };
+
+  const handleCsvFile = async (file: File) => {
+    const text = await file.text();
+    const rows = parseCsv(text);
+    if (rows.length === 0) {
+      setImportProgress({ done: 0, total: 0, inserted: 0, updated: 0, running: false, error: 'الملف فارغ أو غير صالح' });
+      return;
+    }
+
+    let inserted = 0;
+    let updated = 0;
+    const chunkSize = 25;
+    setImportProgress({ done: 0, total: rows.length, inserted: 0, updated: 0, running: true });
+
+    try {
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize);
+        const res = await apiFetch<{ inserted: number; updated: number }>('/api/companies/import-chunk', {
+          method: 'POST',
+          body: JSON.stringify({ rows: chunk }),
+        });
+        inserted += res.inserted;
+        updated += res.updated;
+        setImportProgress({
+          done: Math.min(i + chunkSize, rows.length),
+          total: rows.length,
+          inserted,
+          updated,
+          running: true,
+        });
+      }
+      setImportProgress({ done: rows.length, total: rows.length, inserted, updated, running: false });
+      fetchList(1);
+    } catch (err) {
+      setImportProgress((prev) => ({
+        done: prev?.done ?? 0,
+        total: rows.length,
+        inserted,
+        updated,
+        running: false,
+        error: err instanceof Error ? err.message : 'توقف الاستيراد — يمكنك إعادة الرفع للاستكمال بأمان',
+      }));
+    }
+  };
+
+  const activeFilterCount = [status, district, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
+  const previewPhoneNorm = addForm.phone ? normalizeSaudiPhone(addForm.phone) : null;
+  const previewPhoneType = previewPhoneNorm ? classifySaudiPhone(previewPhoneNorm) : null;
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight">الشركات</h2>
+          <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">
+            {loading ? 'جارٍ البحث...' : `${total} شركة`}
+            {geo ? ` ضمن ${geo.maxKm} كم من موقعك` : ''}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowImport(true)}
+            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <Upload className="w-4 h-4" />
+            <span>استيراد CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd(true)}
+            className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة شركة</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Search + Nearest Me + Filter Toggle */}
+      <div className="flex flex-col sm:flex-row gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="بحث سريع بالعربي أو الإنجليزي (اسم، حي، نشاط، سجل تجاري)..."
+            className="w-full touch-target pr-10 pl-4 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+          />
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={handleNearestMe}
+            disabled={geoLoading}
+            className={`touch-target px-3.5 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 border transition-colors ${
+              geo
+                ? 'bg-teal-700 text-white border-teal-700'
+                : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200'
+            }`}
+          >
+            <LocateFixed className={`w-4 h-4 ${geoLoading ? 'animate-pulse' : ''}`} />
+            <span>{geo ? 'الأقرب لي ✓' : 'الأقرب لي'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className={`touch-target px-3.5 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 border ${
+              showFilters || activeFilterCount > 0
+                ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 border-transparent'
+                : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-800'
+            }`}
+          >
+            <Filter className="w-4 h-4" />
+            <span>فلاتر{activeFilterCount ? ` (${activeFilterCount})` : ''}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Class & Phone Type Strip */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        {[
+          { id: 'active', label: 'النشطة (A+B)' },
+          { id: 'A', label: 'فئة A' },
+          { id: 'B', label: 'فئة B' },
+          { id: 'excluded', label: 'المستبعدة' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setCls(tab.id)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium shrink-0 transition-colors ${
+              cls === tab.id
+                ? 'bg-teal-700 text-white'
+                : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+
+        <span className="h-5 w-px bg-stone-200 dark:bg-stone-800 mx-1 shrink-0" />
+
+        {(['mobile', 'landline', 'unified', 'toll_free'] as PhoneType[]).map((pt) => (
+          <button
+            key={pt}
+            type="button"
+            onClick={() => setPhoneType((cur) => (cur === pt ? '' : pt))}
+            className={`px-3 py-2 rounded-xl text-xs font-medium shrink-0 transition-colors ${
+              phoneType === pt
+                ? 'bg-emerald-700 text-white'
+                : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            {PHONE_TYPE_LABELS[pt].ar}
+          </button>
+        ))}
+      </div>
+
+      {geoError && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs">
+          {geoError}
+        </div>
+      )}
+
+      {/* Expanded Filters Panel */}
+      {showFilters && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">الحالة</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              {Object.entries(PIPELINE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">الحي</label>
+            <select
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">كل الأحياء</option>
+              {JEDDAH_DISTRICTS.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">نوع الرقم</label>
+            <select
+              value={phoneType}
+              onChange={(e) => setPhoneType(e.target.value as '' | PhoneType)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              {Object.entries(PHONE_TYPE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v.ar}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">لديه مطورون؟</label>
+            <select
+              value={hasDev}
+              onChange={(e) => setHasDev(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              <option value="yes">نعم</option>
+              <option value="no">لا</option>
+              <option value="unknown">غير معروف</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">رقم هاتف</label>
+            <select
+              value={hasPhone}
+              onChange={(e) => setHasPhone(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              <option value="1">يوجد رقم</option>
+              <option value="0">بدون رقم</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">بريد إلكتروني</label>
+            <select
+              value={hasEmail}
+              onChange={(e) => setHasEmail(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              <option value="1">يوجد إيميل</option>
+              <option value="0">بدون إيميل</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">آخر تواصل</label>
+            <select
+              value={lastContact}
+              onChange={(e) => setLastContact(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              <option value="never">لم يتم التواصل</option>
+              <option value="7d">أكثر من 7 أيام</option>
+              <option value="14d">أكثر من 14 يوم</option>
+              <option value="30d">أكثر من 30 يوم</option>
+            </select>
+          </div>
+          {geo && (
+            <div>
+              <label className="block text-xs text-stone-500 mb-1">المسافة القصوى</label>
+              <select
+                value={geo.maxKm}
+                onChange={(e) => setGeo({ ...geo, maxKm: Number(e.target.value) })}
+                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              >
+                {[3, 5, 10, 15, 25, 50].map((km) => (
+                  <option key={km} value={km}>{km} كم</option>
+                ))}
+              </select>
+            </div>
+          )}
+          {activeFilterCount > 0 && (
+            <div className="col-span-full flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatus(''); setDistrict(''); setHasDev(''); setHasPhone('');
+                  setHasEmail(''); setPhoneType(''); setLastContact('');
+                }}
+                className="text-xs text-red-600 dark:text-red-400 hover:underline px-2 py-1"
+              >
+                مسح كل الفلاتر
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
+          {error}
+        </div>
+      )}
+
+      {/* Companies List */}
+      {loading ? (
+        <div className="space-y-2.5">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="p-10 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center space-y-2">
+          <p className="font-medium">لا توجد شركات مطابقة للبحث أو الفلاتر الحالية.</p>
+          <p className="text-xs text-stone-500">جرّب تعديل الفلاتر أو استيراد ملف companies.csv.</p>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {items.map((comp) => (
+            <div
+              key={comp.id}
+              className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-teal-500/50 transition-colors"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => onOpenCompany(comp.id)}
+                  className="flex-1 min-w-0 text-right space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        comp.company_class === 'A'
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                          : comp.company_class === 'B'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                          : 'bg-stone-200 text-stone-600 dark:bg-stone-800 dark:text-stone-400'
+                      }`}
+                    >
+                      {comp.company_class === 'excluded' ? 'مستبعدة' : `فئة ${comp.company_class}`}
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+                      {PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}
+                    </span>
+                    {comp.distance_km !== null && comp.distance_km !== undefined && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
+                        {comp.distance_km} كم
+                      </span>
+                    )}
+                    {comp.do_not_contact === 1 && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
+                        عدم التواصل
+                      </span>
+                    )}
+                    {comp.low_confidence === 1 && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-500">
+                        ثقة منخفضة
+                      </span>
+                    )}
+                  </div>
+
+                  <h3 className="font-bold text-base leading-snug">{comp.name_display}</h3>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+                    {(comp.district || comp.address) && <span>{comp.district || comp.address}</span>}
+                    {comp.category && <span>· {comp.category}</span>}
+                    {comp.primary_phone && (
+                      <span className="inline-flex items-center gap-1" dir="ltr">
+                        {comp.primary_phone}
+                        {comp.primary_phone_type && (
+                          <span
+                            dir="rtl"
+                            className={`text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[comp.primary_phone_type].badge}`}
+                          >
+                            {PHONE_TYPE_LABELS[comp.primary_phone_type].ar}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                {/* Quick 1-tap actions */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {comp.primary_phone && (
+                    <a
+                      href={`tel:${comp.primary_phone}`}
+                      aria-label="اتصال"
+                      className="touch-target w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center hover:bg-sky-100"
+                    >
+                      <Phone className="w-4 h-4" />
+                    </a>
+                  )}
+                  {comp.lat !== null && comp.lng !== null && (
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&destination=${comp.lat},${comp.lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="اتجاهات Google Maps"
+                      className="touch-target w-11 h-11 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 flex items-center justify-center hover:bg-teal-100"
+                    >
+                      <Navigation className="w-4 h-4" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between pt-2">
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => fetchList(page - 1)}
+            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 disabled:opacity-40 text-sm inline-flex items-center gap-1"
+          >
+            <ChevronRight className="w-4 h-4" />
+            <span>السابق</span>
+          </button>
+          <span className="text-xs text-stone-500">صفحة {page} من {totalPages}</span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            onClick={() => fetchList(page + 1)}
+            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 disabled:opacity-40 text-sm inline-flex items-center gap-1"
+          >
+            <span>التالي</span>
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Add Company Modal (Manual + Quick Paste) */}
+      {showAdd && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white dark:bg-stone-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">إضافة شركة جديدة</h3>
+              <button type="button" onClick={() => setShowAdd(false)} className="touch-target flex items-center justify-center rounded-xl">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-stone-100 dark:bg-stone-800">
+              <button
+                type="button"
+                onClick={() => setAddMode('manual')}
+                className={`py-2 rounded-lg text-xs font-medium ${addMode === 'manual' ? 'bg-white dark:bg-stone-900 shadow-xs' : ''}`}
+              >
+                إدخال مباشر
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddMode('paste')}
+                className={`py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 ${addMode === 'paste' ? 'bg-white dark:bg-stone-900 shadow-xs' : ''}`}
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>لصق نص (سجل/مقاول/لينكدإن)</span>
+              </button>
+            </div>
+
+            {addMode === 'paste' ? (
+              <div className="space-y-3">
+                <textarea
+                  rows={6}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="الصق هنا بيانات الشركة من السجل التجاري، منصة مقاول، LinkedIn، أو ملاحظاتك — سيتم استخراج الاسم والرقم والإيميل والموقع ورقم السجل تلقائياً..."
+                  className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={handleParsePaste}
+                  disabled={!pasteText.trim()}
+                  className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm disabled:opacity-50"
+                >
+                  تحليل النص وتعبئة الحقول
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">الاسم بالعربي *</label>
+                    <input
+                      value={addForm.name_ar}
+                      onChange={(e) => setAddForm({ ...addForm, name_ar: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">الاسم بالإنجليزي</label>
+                    <input
+                      dir="ltr"
+                      value={addForm.name_en}
+                      onChange={(e) => setAddForm({ ...addForm, name_en: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">الفئة</label>
+                    <select
+                      value={addForm.company_class}
+                      onChange={(e) => setAddForm({ ...addForm, company_class: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    >
+                      <option value="A">فئة A (تطوير برمجيات)</option>
+                      <option value="B">فئة B (يحتاج تأكيد)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">الحي</label>
+                    <select
+                      value={addForm.district}
+                      onChange={(e) => setAddForm({ ...addForm, district: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    >
+                      <option value="">اختر الحي</option>
+                      {JEDDAH_DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">
+                      رقم الهاتف (+966)
+                      {previewPhoneType && (
+                        <span className={`mr-1.5 text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[previewPhoneType].badge}`}>
+                          {PHONE_TYPE_LABELS[previewPhoneType].ar}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      dir="ltr"
+                      placeholder="05XXXXXXXX"
+                      value={addForm.phone}
+                      onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">البريد الإلكتروني</label>
+                    <input
+                      dir="ltr"
+                      type="email"
+                      value={addForm.email}
+                      onChange={(e) => setAddForm({ ...addForm, email: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">الموقع الإلكتروني</label>
+                    <input
+                      dir="ltr"
+                      placeholder="https://..."
+                      value={addForm.website}
+                      onChange={(e) => setAddForm({ ...addForm, website: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-stone-500 mb-1">رقم السجل التجاري</label>
+                    <input
+                      dir="ltr"
+                      value={addForm.cr_number}
+                      onChange={(e) => setAddForm({ ...addForm, cr_number: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-stone-500 mb-1">ملاحظات / النشاط</label>
+                  <textarea
+                    rows={2}
+                    value={addForm.notes}
+                    onChange={(e) => setAddForm({ ...addForm, notes: e.target.value })}
+                    className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                  />
+                </div>
+
+                {addError && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs space-y-2">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{addError}</span>
+                    </div>
+                    {dupWarning && (
+                      <div className="space-y-1">
+                        {dupWarning.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => { setShowAdd(false); onOpenCompany(d.id); }}
+                            className="block underline text-teal-700 dark:text-teal-300"
+                          >
+                            فتح الشركة الموجودة: {d.name_display}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => handleCreateCompany(true)}
+                          className="mt-1 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs"
+                        >
+                          حفظ كشركة منفصلة رغم التشابه
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={addSaving || (!addForm.name_ar.trim() && !addForm.name_en.trim())}
+                  onClick={() => handleCreateCompany(false)}
+                  className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm disabled:opacity-50"
+                >
+                  {addSaving ? 'جارٍ الحفظ...' : 'حفظ الشركة'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* CSV Import Modal */}
+      {showImport && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white dark:bg-stone-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">استيراد companies.csv</h3>
+              <button type="button" onClick={() => setShowImport(false)} className="touch-target flex items-center justify-center rounded-xl">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+              يتم الاستيراد على دفعات (25 شركة/دفعة) للحفاظ على حدود Cloudflare المجانية. إعادة الاستيراد تحدّث حسب <code className="px-1 rounded bg-stone-100 dark:bg-stone-800">source_id</code> ولا تستبدل أبداً أي حقل قمت بتعديله يدوياً.
+            </p>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleCsvFile(f);
+              }}
+              className="w-full text-sm file:ml-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:bg-teal-700 file:text-white file:font-medium"
+            />
+            {importProgress && (
+              <div className="space-y-2 p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-xs">
+                <div className="flex justify-between">
+                  <span>التقدم: {importProgress.done} / {importProgress.total}</span>
+                  <span>جديد: {importProgress.inserted} · محدّث: {importProgress.updated}</span>
+                </div>
+                <div className="h-2 rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
+                  <div
+                    className="h-full bg-teal-600 transition-all"
+                    style={{ width: `${importProgress.total ? Math.round((importProgress.done / importProgress.total) * 100) : 0}%` }}
+                  />
+                </div>
+                {importProgress.error && <div className="text-red-600">{importProgress.error}</div>}
+                {!importProgress.running && !importProgress.error && (
+                  <div className="text-emerald-700 dark:text-emerald-400 font-medium">اكتمل الاستيراد بنجاح ✓</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

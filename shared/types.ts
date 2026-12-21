@@ -1,0 +1,169 @@
+export type CompanyClass = 'A' | 'B' | 'excluded';
+export type HasDevelopers = 'yes' | 'no' | 'unknown';
+export type PipelineStatus = 'new' | 'called' | 'visit_scheduled' | 'visited' | 'follow_up';
+export type PhoneType = 'mobile' | 'landline' | 'unified' | 'toll_free' | 'other';
+export type ContactType = 'phone' | 'email';
+
+export type CallOutcome =
+  | 'no_answer'
+  | 'wrong_number'
+  | 'visit_welcomed'
+  | 'send_email'
+  | 'call_later'
+  | 'no_openings';
+
+export type VisitOutcome =
+  | 'interested'
+  | 'no_openings'
+  | 'hopeless'
+  | 'visit_later'
+  | 'worth_researching';
+
+export type TemplateStage = 'first_contact' | 'after_call' | 'after_visit' | 'follow_up';
+
+export interface CompanyContact {
+  id: string;
+  company_id: string;
+  contact_type: ContactType;
+  value: string;
+  phone_type: PhoneType | null;
+  owner_name: string | null;
+  owner_role: string | null;
+  is_primary: number;
+  whatsapp_consent: number;
+  whatsapp_consent_at: string | null;
+  source_type: string | null;
+  source_url: string | null;
+  fetched_at: string | null;
+  last_verified: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Company {
+  id: string;
+  name_ar: string | null;
+  name_en: string | null;
+  name_display: string;
+  name_normalized: string;
+  category: string | null;
+  specialty: string | null;
+  company_class: CompanyClass;
+  class_override: number;
+  filter_reason: string | null;
+  cr_number: string | null;
+  district: string | null;
+  address: string | null;
+  lat: number | null;
+  lng: number | null;
+  coords_source: string | null;
+  coords_expires_at: string | null;
+  website: string | null;
+  domain: string | null;
+  has_developers: HasDevelopers;
+  place_id: string | null;
+  pipeline_status: PipelineStatus;
+  do_not_contact: number;
+  confidence: number | null;
+  low_confidence: number;
+  notes: string | null;
+  last_contact_at: string | null;
+  next_follow_up_at: string | null;
+  source_type: string | null;
+  source_url: string | null;
+  source_id: string | null;
+  fetched_at: string | null;
+  last_verified: string | null;
+  edited_fields: string;
+  created_at: string;
+  updated_at: string;
+  // Hydrated fields on list/detail
+  contacts?: CompanyContact[];
+  distance_km?: number | null;
+  primary_phone?: string | null;
+  primary_phone_type?: PhoneType | null;
+  primary_email?: string | null;
+  phone_types?: PhoneType[];
+}
+
+export interface CallRecord {
+  id: string;
+  company_id: string;
+  contact_id: string | null;
+  outcome: CallOutcome;
+  contact_person: string | null;
+  contact_role: string | null;
+  appointment_at: string | null;
+  whatsapp_consent: number;
+  whatsapp_consent_at: string | null;
+  notes: string | null;
+  called_at: string;
+  created_at: string;
+}
+
+export interface VisitRecord {
+  id: string;
+  company_id: string;
+  outcome: VisitOutcome;
+  met_person: string | null;
+  met_role: string | null;
+  tech_stack: string | null;
+  cv_handed: number;
+  notes: string | null;
+  photo_data: string | null;
+  follow_up_date: string | null;
+  visited_at: string;
+  created_at: string;
+}
+
+export interface CvVersion {
+  id: string;
+  label: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  share_token: string;
+  is_default: number;
+  is_revoked: number;
+  created_at: string;
+}
+
+export interface MessageTemplate {
+  id: string;
+  stage: TemplateStage;
+  lang: 'ar' | 'en';
+  activity: string;
+  title: string;
+  subject: string | null;
+  body: string;
+  updated_at: string;
+}
+
+export interface MessageLog {
+  id: string;
+  company_id: string;
+  contact_id: string | null;
+  channel: 'whatsapp' | 'email';
+  recipient: string;
+  template_id: string | null;
+  cv_id: string | null;
+  subject: string | null;
+  body: string;
+  consent_present: number;
+  sent_at: string;
+}
+
+export interface UserProfile {
+  name: string;
+  phone: string;
+  email: string;
+  github: string;
+  linkedin: string;
+  call_script: string;
+}
+
+export interface FilterKeywordsConfig {
+  strong: string[];
+  weak: string[];
+  exclude: string[];
+}

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# Build & Wrangler
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+worker-configuration.d.ts
+
+# Collector data (large/local)
+collector/jeddah_places.geojson
+collector/jeddah_places.geojson.part
+collector/jeddah_places.geojson.state
+collector/companies.csv
+collector/*.csv
+collector/*.geojson
+collector/*.state
+
+# OS / Editor
+.DS_Store
+*.log
