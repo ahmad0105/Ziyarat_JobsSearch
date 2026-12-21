@@ -1,0 +1,3 @@
+# Local Worker secrets (for production use: npx wrangler secret put <NAME>)
+# Server key restricted to Places API (New) ONLY:
+GOOGLE_PLACES_API_KEY=

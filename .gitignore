@@ -4,11 +4,15 @@ node_modules/
 __pycache__/
 *.pyc
 
-# Build & Wrangler
+# Build & Wrangler & Env
 dist/
 .wrangler/
+.env
+.env.*
+!.env.example
 .dev.vars
 .dev.vars.*
+!.dev.vars.example
 worker-configuration.d.ts
 
 # Collector data (large/local)
