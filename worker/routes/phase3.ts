@@ -1,0 +1,1091 @@
+import { Hono } from 'hono';
+import type { WorkerEnv } from '../auth';
+import {
+  classifySaudiPhone,
+  haversineKm,
+  normalizeSaudiPhone,
+} from '../../shared/utils';
+import type { Company, CompanyContact, PhoneType } from '../../shared/types';
+
+export const phase3Router = new Hono<{ Bindings: WorkerEnv }>();
+
+const QUOTA_LIMITS = {
+  places_text_search: { daily: 30, monthly: null as number | null },
+  places_details: { daily: 30, monthly: 900 },
+} as const;
+
+type QuotaSku = keyof typeof QUOTA_LIMITS;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function getPacificDateStr(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+/**
+ * Atomically checks and increments Google Places API quota in US Pacific time
+ * BEFORE any outbound Google API call. Never retries.
+ */
+async function consumeQuota(db: D1Database, sku: QuotaSku): Promise<boolean> {
+  const day = getPacificDateStr();
+  const limits = QUOTA_LIMITS[sku];
+
+  const ensureStmt = db
+    .prepare(`INSERT OR IGNORE INTO api_usage (day, sku, count) VALUES (?, ?, 0)`)
+    .bind(day, sku);
+
+  let updateStmt: D1PreparedStatement;
+  if (limits.monthly !== null) {
+    const monthPrefix = `${day.slice(0, 7)}-%`;
+    updateStmt = db
+      .prepare(
+        `UPDATE api_usage
+         SET count = count + 1
+         WHERE day = ? AND sku = ?
+           AND count < ?
+           AND (SELECT COALESCE(SUM(count), 0) FROM api_usage WHERE sku = ? AND day LIKE ?) < ?`
+      )
+      .bind(day, sku, limits.daily, sku, monthPrefix, limits.monthly);
+  } else {
+    updateStmt = db
+      .prepare(
+        `UPDATE api_usage
+         SET count = count + 1
+         WHERE day = ? AND sku = ? AND count < ?`
+      )
+      .bind(day, sku, limits.daily);
+  }
+
+  const results = await db.batch([ensureStmt, updateStmt]);
+  const changes = results[1]?.meta?.changes ?? 0;
+  return changes > 0;
+}
+
+// ============================================================================
+// Google Places (New) — Match, Confirm, Live Verify, Save Coords (<=30d)
+// ============================================================================
+
+phase3Router.post('/companies/:id/places/match', async (c) => {
+  const apiKey = c.env.GOOGLE_PLACES_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json({ error: 'مفتاح Google Places API غير مضبوط في الخادم' }, 503);
+  }
+
+  const id = c.req.param('id');
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT * FROM companies WHERE id = ?`)
+    .bind(id)
+    .first<Company>();
+  if (!company) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+
+  const body = await c.req.json<{ query?: string }>().catch(() => ({ query: undefined }));
+  const customQuery = typeof body?.query === 'string' ? body.query.trim() : '';
+  const textQuery =
+    customQuery ||
+    [company.name_display, company.district, 'جدة السعودية'].filter(Boolean).join(' ');
+
+  const allowed = await consumeQuota(db, 'places_text_search');
+  if (!allowed) {
+    return c.json(
+      { error: 'تم الوصول للحد المسموح (quota reached)', quota_reached: true },
+      429
+    );
+  }
+
+  const lat = company.lat ?? 21.5433;
+  const lng = company.lng ?? 39.1728;
+
+  let res: Response;
+  try {
+    res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': 'places.id',
+      },
+      body: JSON.stringify({
+        textQuery,
+        maxResultCount: 5,
+        locationBias: {
+          circle: {
+            center: { latitude: lat, longitude: lng },
+            radius: 25000.0,
+          },
+        },
+      }),
+    });
+  } catch {
+    return c.json({ error: 'تعذر الاتصال بخدمة Google Places' }, 502);
+  }
+
+  if (!res.ok) {
+    return c.json({ error: `فشل طلب Google Places (${res.status})` }, 502);
+  }
+
+  const data = (await res.json()) as { places?: Array<{ id?: string }> };
+  const placeIds = Array.from(
+    new Set(
+      (data.places ?? [])
+        .map((p) => (typeof p.id === 'string' ? p.id.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+
+  if (placeIds.length === 0) {
+    return c.json({
+      matched: false,
+      ambiguous: false,
+      place_id: null,
+      candidates: [],
+    });
+  }
+
+  if (placeIds.length === 1) {
+    const placeId = placeIds[0];
+    await db
+      .prepare(`UPDATE companies SET place_id = ?, updated_at = ? WHERE id = ?`)
+      .bind(placeId, nowIso(), id)
+      .run();
+
+    return c.json({
+      matched: true,
+      ambiguous: false,
+      place_id: placeId,
+      candidates: placeIds,
+    });
+  }
+
+  return c.json({
+    matched: false,
+    ambiguous: true,
+    place_id: null,
+    candidates: placeIds,
+  });
+});
+
+phase3Router.post('/companies/:id/places/confirm', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ place_id?: string }>().catch(() => ({ place_id: undefined }));
+  const placeId = typeof body?.place_id === 'string' ? body.place_id.trim() : '';
+
+  if (!placeId) {
+    return c.json({ error: 'معرّف place_id مطلوب' }, 400);
+  }
+
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT id FROM companies WHERE id = ?`)
+    .bind(id)
+    .first<{ id: string }>();
+  if (!company) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+
+  await db
+    .prepare(`UPDATE companies SET place_id = ?, updated_at = ? WHERE id = ?`)
+    .bind(placeId, nowIso(), id)
+    .run();
+
+  return c.json({ ok: true, place_id: placeId });
+});
+
+phase3Router.post('/companies/:id/places/verify', async (c) => {
+  const apiKey = c.env.GOOGLE_PLACES_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json({ error: 'مفتاح Google Places API غير مضبوط في الخادم' }, 503);
+  }
+
+  const id = c.req.param('id');
+  const db = c.env.DB;
+  const [compRes, contactsRes] = await db.batch([
+    db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id),
+    db
+      .prepare(
+        `SELECT * FROM company_contacts WHERE company_id = ? ORDER BY is_primary DESC, created_at ASC`
+      )
+      .bind(id),
+  ]);
+
+  const company = compRes.results[0] as Company | undefined;
+  if (!company) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+
+  const body = await c.req.json<{ place_id?: string }>().catch(() => ({ place_id: undefined }));
+  const placeId =
+    (typeof body?.place_id === 'string' && body.place_id.trim()) ||
+    company.place_id?.trim() ||
+    '';
+
+  if (!placeId) {
+    return c.json({ error: 'لا يوجد Place ID لهذه الشركة — قم بالمطابقة أولاً' }, 400);
+  }
+
+  const allowed = await consumeQuota(db, 'places_details');
+  if (!allowed) {
+    return c.json(
+      { error: 'تم الوصول للحد المسموح (quota reached)', quota_reached: true },
+      429
+    );
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+      {
+        method: 'GET',
+        headers: {
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask':
+            'id,displayName,nationalPhoneNumber,internationalPhoneNumber,websiteUri,businessStatus,location',
+        },
+      }
+    );
+  } catch {
+    return c.json({ error: 'تعذر الاتصال بخدمة Google Places' }, 502);
+  }
+
+  if (!res.ok) {
+    return c.json({ error: `فشل طلب تفاصيل المكان (${res.status})` }, 502);
+  }
+
+  const raw = (await res.json()) as {
+    id?: string;
+    displayName?: { text?: string; languageCode?: string };
+    nationalPhoneNumber?: string;
+    internationalPhoneNumber?: string;
+    websiteUri?: string;
+    businessStatus?: string;
+    location?: { latitude?: number; longitude?: number };
+  };
+
+  // NEVER copy Google name/phone/website/status into D1. Return live details side-by-side only.
+  const contacts = contactsRes.results as CompanyContact[];
+  const live = {
+    id: raw.id ?? placeId,
+    displayName: raw.displayName?.text ?? null,
+    nationalPhoneNumber: raw.nationalPhoneNumber ?? null,
+    internationalPhoneNumber: raw.internationalPhoneNumber ?? null,
+    websiteUri: raw.websiteUri ?? null,
+    businessStatus: raw.businessStatus ?? null,
+    location:
+      typeof raw.location?.latitude === 'number' &&
+      typeof raw.location?.longitude === 'number'
+        ? { lat: raw.location.latitude, lng: raw.location.longitude }
+        : null,
+  };
+
+  return c.json({
+    place_id: placeId,
+    live,
+    saved: {
+      id: company.id,
+      name_display: company.name_display,
+      website: company.website,
+      lat: company.lat,
+      lng: company.lng,
+      coords_source: company.coords_source,
+      coords_expires_at: company.coords_expires_at,
+      phones: contacts.filter((ct) => ct.contact_type === 'phone').map((ct) => ct.value),
+      emails: contacts.filter((ct) => ct.contact_type === 'email').map((ct) => ct.value),
+    },
+  });
+});
+
+phase3Router.post('/companies/:id/places/save-coords', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ lat?: number; lng?: number }>().catch(() => ({
+    lat: undefined,
+    lng: undefined,
+  }));
+
+  const lat = typeof body?.lat === 'number' ? body.lat : Number.NaN;
+  const lng = typeof body?.lng === 'number' ? body.lng : Number.NaN;
+
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return c.json({ error: 'إحداثيات غير صالحة' }, 400);
+  }
+
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT id FROM companies WHERE id = ?`)
+    .bind(id)
+    .first<{ id: string }>();
+  if (!company) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+  await db
+    .prepare(
+      `UPDATE companies
+       SET lat = ?, lng = ?, coords_source = 'google_places', coords_expires_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(lat, lng, expiresAt, now, id)
+    .run();
+
+  return c.json({
+    ok: true,
+    lat,
+    lng,
+    coords_source: 'google_places',
+    coords_expires_at: expiresAt,
+  });
+});
+
+// ============================================================================
+// Website Fetch (SSRF-safe, robots.txt-compliant, home + 1 contact page only)
+// ============================================================================
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'metadata',
+  'metadata.google.internal',
+  'instance-data',
+]);
+
+function isPrivateIpv4(host: string): boolean {
+  // Reject integer / hex / octal shorthand IP literals
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true;
+
+  const parts = host.split('.');
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) {
+    return false;
+  }
+  const nums = parts.map((p) => Number.parseInt(p, 10));
+  if (nums.some((n) => n < 0 || n > 255)) return true;
+
+  const [a, b] = nums;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && (nums[2] === 0 || nums[2] === 2)) return true;
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!bare.includes(':')) return false;
+  if (bare === '::' || bare === '::1') return true;
+  if (bare.startsWith('::ffff:')) {
+    const mapped = bare.slice('::ffff:'.length);
+    return isPrivateIpv4(mapped) || mapped.includes(':');
+  }
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(bare) || bare.startsWith('fc00:') || bare.startsWith('fd')) {
+    return true; // ULA fc00::/7
+  }
+  if (/^fe[89ab][0-9a-f]:/.test(bare)) return true; // Link-local fe80::/10
+  if (bare.startsWith('ff')) return true; // Multicast
+  return false;
+}
+
+function validatePublicHttpUrl(rawUrl: string): URL | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host) return null;
+  if (
+    BLOCKED_HOSTNAMES.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return null;
+  }
+
+  if (isPrivateIpv4(host) || isPrivateIpv6(host)) {
+    return null;
+  }
+
+  return parsed;
+}
+
+async function safeFetchText(
+  url: URL,
+  maxBytes = 400_000,
+  timeoutMs = 8000
+): Promise<{ ok: boolean; status: number; finalUrl: URL; text: string }> {
+  let current = url;
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    const res = await fetch(current.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'ZiyaratBot/1.0 (+public-contact-verification)',
+        Accept: 'text/html,text/plain;q=0.9,*/*;q=0.5',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) {
+        return { ok: false, status: res.status, finalUrl: current, text: '' };
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(loc, current);
+      } catch {
+        return { ok: false, status: 400, finalUrl: current, text: '' };
+      }
+      const validated = validatePublicHttpUrl(nextUrl.toString());
+      if (!validated) {
+        throw new Error('SSRF_BLOCKED_REDIRECT');
+      }
+      current = validated;
+      continue;
+    }
+
+    if (!res.ok) {
+      return { ok: false, status: res.status, finalUrl: current, text: '' };
+    }
+
+    const buf = await res.arrayBuffer();
+    const slice = buf.byteLength > maxBytes ? buf.slice(0, maxBytes) : buf;
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(slice);
+    return { ok: true, status: res.status, finalUrl: current, text };
+  }
+
+  return { ok: false, status: 310, finalUrl: current, text: '' };
+}
+
+interface RobotsRules {
+  disallow: string[];
+  allow: string[];
+}
+
+function parseRobotsTxt(robotsText: string): RobotsRules {
+  const disallow: string[] = [];
+  const allow: string[] = [];
+  let inApplicableGroup = false;
+  let sawRuleInGroup = false;
+
+  for (const rawLine of robotsText.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) {
+      if (sawRuleInGroup) {
+        inApplicableGroup = false;
+        sawRuleInGroup = false;
+      }
+      continue;
+    }
+
+    const colon = line.indexOf(':');
+    if (colon === -1) continue;
+    const directive = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+
+    if (directive === 'user-agent') {
+      if (sawRuleInGroup) {
+        inApplicableGroup = false;
+        sawRuleInGroup = false;
+      }
+      const ua = value.toLowerCase();
+      if (ua === '*' || ua === 'ziyaratbot') {
+        inApplicableGroup = true;
+      }
+    } else if (inApplicableGroup) {
+      sawRuleInGroup = true;
+      if (directive === 'disallow' && value) {
+        disallow.push(value);
+      } else if (directive === 'allow' && value) {
+        allow.push(value);
+      }
+    }
+  }
+
+  return { disallow, allow };
+}
+
+function isPathAllowedByRobots(pathname: string, rules: RobotsRules): boolean {
+  let longestDisallow = -1;
+  let longestAllow = -1;
+
+  for (const rule of rules.disallow) {
+    if (pathname.startsWith(rule) && rule.length > longestDisallow) {
+      longestDisallow = rule.length;
+    }
+  }
+  for (const rule of rules.allow) {
+    if (pathname.startsWith(rule) && rule.length > longestAllow) {
+      longestAllow = rule.length;
+    }
+  }
+
+  if (longestDisallow === -1) return true;
+  return longestAllow >= longestDisallow;
+}
+
+function findContactLinkFromHome(html: string, baseUrl: URL): URL | null {
+  const anchorRegex = /<a\s+[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = anchorRegex.exec(html)) !== null) {
+    const href = match[1].trim();
+    const innerText = match[2].replace(/<[^>]+>/g, ' ').trim();
+    if (!href || /^(mailto:|tel:|javascript:)/i.test(href)) continue;
+
+    const looksLikeContact =
+      /\/(contact|contact-us|contactus|reach-us|get-in-touch)\b/i.test(href) ||
+      /(contact\s*us|اتصل\s*بنا|تواصل\s*معنا|التواصل)/i.test(innerText);
+
+    if (!looksLikeContact) continue;
+
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (resolved.origin === baseUrl.origin && resolved.pathname !== baseUrl.pathname) {
+        const safe = validatePublicHttpUrl(resolved.toString());
+        if (safe) return safe;
+      }
+    } catch {
+      // ignore invalid href
+    }
+  }
+  return null;
+}
+
+function extractTitle(html: string): string | null {
+  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (!m) return null;
+  const cleaned = m[1].replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 200) : null;
+}
+
+const IGNORED_EMAIL_SUFFIXES = [
+  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.css', '.js', '.ico', '.woff', '.woff2',
+];
+const IGNORED_EMAIL_DOMAINS = new Set([
+  'example.com', 'example.org', 'sentry.io', 'wixpress.com', 'w3.org',
+]);
+
+function extractContactsFromHtml(html: string): {
+  phones: Array<{ value: string; phone_type: PhoneType }>;
+  emails: string[];
+} {
+  const phoneMap = new Map<string, PhoneType>();
+  const emailSet = new Set<string>();
+
+  // 1. tel: and mailto: links
+  for (const m of html.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+    const norm = normalizeSaudiPhone(decodeURIComponent(m[1]));
+    if (norm && norm.startsWith('+966')) {
+      phoneMap.set(norm, classifySaudiPhone(norm));
+    }
+  }
+  for (const m of html.matchAll(/href=["']mailto:([^"'?]+)/gi)) {
+    const em = decodeURIComponent(m[1]).trim().toLowerCase();
+    if (isValidCandidateEmail(em)) emailSet.add(em);
+  }
+
+  // 2. Visible text (strip scripts/styles/tags)
+  const stripped = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+
+  const phoneRegex =
+    /(?:\+?966|00966|0)[\s\-()]*(?:5[\s\-()]*\d{2}[\s\-()]*\d{3}[\s\-()]*\d{3}|1[1-7][\s\-()]*\d{3}[\s\-()]*\d{4}|9200[\s\-()]*\d{5}|800[\s\-()]*\d{7})/g;
+  for (const m of stripped.matchAll(phoneRegex)) {
+    const norm = normalizeSaudiPhone(m[0]);
+    if (norm && norm.startsWith('+966')) {
+      phoneMap.set(norm, classifySaudiPhone(norm));
+    }
+  }
+
+  const emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12}/g;
+  for (const m of stripped.matchAll(emailRegex)) {
+    const em = m[0].toLowerCase();
+    if (isValidCandidateEmail(em)) emailSet.add(em);
+  }
+
+  const phones = Array.from(phoneMap.entries()).map(([value, phone_type]) => ({
+    value,
+    phone_type,
+  }));
+  return { phones, emails: Array.from(emailSet) };
+}
+
+function isValidCandidateEmail(em: string): boolean {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return false;
+  if (IGNORED_EMAIL_SUFFIXES.some((s) => em.endsWith(s))) return false;
+  const domain = em.split('@')[1] ?? '';
+  if (IGNORED_EMAIL_DOMAINS.has(domain)) return false;
+  return true;
+}
+
+phase3Router.post('/companies/:id/fetch-website', async (c) => {
+  const id = c.req.param('id');
+  const db = c.env.DB;
+  const company = await db
+    .prepare(`SELECT id, website FROM companies WHERE id = ?`)
+    .bind(id)
+    .first<{ id: string; website: string | null }>();
+  if (!company) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+
+  const body = await c.req.json<{ url?: string }>().catch(() => ({ url: undefined }));
+  const rawUrl =
+    (typeof body?.url === 'string' && body.url.trim()) ||
+    company.website?.trim() ||
+    '';
+
+  if (!rawUrl) {
+    return c.json({ error: 'لا يوجد موقع إلكتروني مسجل لهذه الشركة' }, 400);
+  }
+
+  const homeUrl = validatePublicHttpUrl(rawUrl);
+  if (!homeUrl) {
+    return c.json(
+      { error: 'الرابط غير صالح أو محظور لأسباب أمنية (SSRF protection)' },
+      400
+    );
+  }
+
+  // Respect robots.txt
+  let robotsRules: RobotsRules = { disallow: [], allow: [] };
+  try {
+    const robotsUrl = new URL('/robots.txt', homeUrl.origin);
+    const robotsRes = await safeFetchText(robotsUrl, 64_000, 4000);
+    if (robotsRes.ok && robotsRes.text) {
+      robotsRules = parseRobotsTxt(robotsRes.text);
+    }
+  } catch {
+    // Missing/unreachable robots.txt -> proceed cautiously
+  }
+
+  if (!isPathAllowedByRobots(homeUrl.pathname || '/', robotsRules)) {
+    return c.json(
+      {
+        error: 'الموقع يمنع الجلب الآلي عبر ملف robots.txt',
+        blocked_by_robots: true,
+      },
+      403
+    );
+  }
+
+  const fetchedUrls: string[] = [];
+  let title: string | null = null;
+  const phoneMap = new Map<string, PhoneType>();
+  const emailSet = new Set<string>();
+
+  // 1. Fetch Home Page
+  let homeHtml = '';
+  let effectiveHomeUrl = homeUrl;
+  try {
+    const homeRes = await safeFetchText(homeUrl, 400_000, 8000);
+    if (!homeRes.ok) {
+      return c.json({ error: `تعذر فتح الموقع (${homeRes.status})` }, 502);
+    }
+    homeHtml = homeRes.text;
+    effectiveHomeUrl = homeRes.finalUrl;
+    fetchedUrls.push(effectiveHomeUrl.toString());
+    title = extractTitle(homeHtml);
+    const homeExtracted = extractContactsFromHtml(homeHtml);
+    for (const p of homeExtracted.phones) phoneMap.set(p.value, p.phone_type);
+    for (const e of homeExtracted.emails) emailSet.add(e);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'SSRF_BLOCKED_REDIRECT') {
+      return c.json({ error: 'تم حظر إعادة التوجيه لعنوان غير مسموح (SSRF)' }, 400);
+    }
+    return c.json({ error: 'تعذر الوصول إلى الموقع الإلكتروني' }, 502);
+  }
+
+  // 2. Fetch at most ONE contact page (/contact, /contact-us, or contact link from home)
+  const linkedContact = findContactLinkFromHome(homeHtml, effectiveHomeUrl);
+  const contactCandidates: URL[] = linkedContact
+    ? [linkedContact]
+    : [
+        new URL('/contact', effectiveHomeUrl.origin),
+        new URL('/contact-us', effectiveHomeUrl.origin),
+      ];
+
+  for (const contactUrl of contactCandidates) {
+    if (!isPathAllowedByRobots(contactUrl.pathname, robotsRules)) {
+      continue;
+    }
+    try {
+      const contactRes = await safeFetchText(contactUrl, 400_000, 6000);
+      if (contactRes.ok && contactRes.text) {
+        fetchedUrls.push(contactRes.finalUrl.toString());
+        const extracted = extractContactsFromHtml(contactRes.text);
+        for (const p of extracted.phones) phoneMap.set(p.value, p.phone_type);
+        for (const e of extracted.emails) emailSet.add(e);
+        break; // Strictly ONE contact page max
+      }
+    } catch {
+      // ignore failed contact page fetch
+    }
+  }
+
+  // Return candidates for user review BEFORE saving (do NOT auto-save to D1)
+  return c.json({
+    url: effectiveHomeUrl.toString(),
+    title,
+    fetched_urls: fetchedUrls,
+    phones: Array.from(phoneMap.entries()).map(([value, phone_type]) => ({
+      value,
+      phone_type,
+    })),
+    emails: Array.from(emailSet),
+    robots_checked: true,
+  });
+});
+
+// ============================================================================
+// Deduplication — Candidates & Atomic Merge
+// ============================================================================
+
+type DedupReason = 'cr_number' | 'domain' | 'phone' | 'name_proximity';
+
+const REASON_LABELS: Record<DedupReason, string> = {
+  cr_number: 'سجل تجاري متطابق',
+  domain: 'دومين متطابق',
+  phone: 'رقم هاتف متطابق',
+  name_proximity: 'اسم وقرب جغرافي (<150م)',
+};
+
+interface DedupCompanyRow {
+  id: string;
+  name_display: string;
+  name_normalized: string;
+  company_class: string;
+  district: string | null;
+  address: string | null;
+  cr_number: string | null;
+  domain: string | null;
+  website: string | null;
+  lat: number | null;
+  lng: number | null;
+  pipeline_status: string;
+  updated_at: string;
+}
+
+phase3Router.get('/dedup/candidates', async (c) => {
+  const db = c.env.DB;
+
+  const [companiesRes, phonesRes] = await db.batch([
+    db.prepare(
+      `SELECT id, name_display, name_normalized, company_class, district, address,
+              cr_number, domain, website, lat, lng, pipeline_status, updated_at
+       FROM companies
+       ORDER BY updated_at DESC
+       LIMIT 2000`
+    ),
+    db.prepare(
+      `SELECT company_id, value FROM company_contacts WHERE contact_type = 'phone'`
+    ),
+  ]);
+
+  const companies = companiesRes.results as DedupCompanyRow[];
+  const byId = new Map<string, DedupCompanyRow>();
+  for (const co of companies) byId.set(co.id, co);
+
+  const seenPairs = new Set<string>();
+  const candidates: Array<{
+    reason: DedupReason;
+    reason_label: string;
+    match_value: string;
+    distance_m: number | null;
+    company_a: DedupCompanyRow;
+    company_b: DedupCompanyRow;
+  }> = [];
+
+  const addPair = (
+    a: DedupCompanyRow,
+    b: DedupCompanyRow,
+    reason: DedupReason,
+    matchValue: string,
+    distanceM: number | null = null
+  ) => {
+    if (a.id === b.id || candidates.length >= 50) return;
+    const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+    if (seenPairs.has(key)) return;
+    seenPairs.add(key);
+    candidates.push({
+      reason,
+      reason_label: REASON_LABELS[reason],
+      match_value: matchValue,
+      distance_m: distanceM,
+      company_a: a,
+      company_b: b,
+    });
+  };
+
+  // 1. Exact CR number
+  const byCr = new Map<string, DedupCompanyRow[]>();
+  for (const co of companies) {
+    const cr = co.cr_number?.trim();
+    if (!cr) continue;
+    const list = byCr.get(cr) ?? [];
+    list.push(co);
+    byCr.set(cr, list);
+  }
+  for (const [cr, group] of byCr.entries()) {
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        addPair(group[i], group[j], 'cr_number', cr);
+      }
+    }
+  }
+
+  // 2. Exact domain
+  const byDomain = new Map<string, DedupCompanyRow[]>();
+  for (const co of companies) {
+    const dom = co.domain?.trim().toLowerCase();
+    if (!dom) continue;
+    const list = byDomain.get(dom) ?? [];
+    list.push(co);
+    byDomain.set(dom, list);
+  }
+  for (const [dom, group] of byDomain.entries()) {
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        addPair(group[i], group[j], 'domain', dom);
+      }
+    }
+  }
+
+  // 3. Normalized phone
+  const byPhone = new Map<string, DedupCompanyRow[]>();
+  for (const row of phonesRes.results as { company_id: string; value: string }[]) {
+    const co = byId.get(row.company_id);
+    if (!co) continue;
+    const norm = normalizeSaudiPhone(row.value) ?? row.value.trim();
+    if (!norm) continue;
+    const list = byPhone.get(norm) ?? [];
+    if (!list.some((x) => x.id === co.id)) list.push(co);
+    byPhone.set(norm, list);
+  }
+  for (const [phone, group] of byPhone.entries()) {
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        addPair(group[i], group[j], 'phone', phone);
+      }
+    }
+  }
+
+  // 4. name_normalized + proximity (< 150m)
+  const byName = new Map<string, DedupCompanyRow[]>();
+  for (const co of companies) {
+    const nm = co.name_normalized?.trim();
+    if (!nm) continue;
+    const list = byName.get(nm) ?? [];
+    list.push(co);
+    byName.set(nm, list);
+  }
+  for (const [nm, group] of byName.entries()) {
+    if (group.length < 2) continue;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        if (
+          a.lat !== null &&
+          a.lng !== null &&
+          b.lat !== null &&
+          b.lng !== null
+        ) {
+          const distKm = haversineKm(a.lat, a.lng, b.lat, b.lng);
+          if (distKm < 0.15) {
+            addPair(a, b, 'name_proximity', nm, Math.round(distKm * 1000));
+          }
+        }
+      }
+    }
+  }
+
+  return c.json({ candidates, total: candidates.length });
+});
+
+phase3Router.post('/dedup/merge', async (c) => {
+  const body = await c.req
+    .json<{ keep_id?: string; merge_id?: string }>()
+    .catch(() => ({ keep_id: undefined, merge_id: undefined }));
+
+  const keepId = typeof body?.keep_id === 'string' ? body.keep_id.trim() : '';
+  const mergeId = typeof body?.merge_id === 'string' ? body.merge_id.trim() : '';
+
+  if (!keepId || !mergeId || keepId === mergeId) {
+    return c.json({ error: 'معرّفا الشركتين مطلوبان ويجب أن يكونا مختلفين' }, 400);
+  }
+
+  const db = c.env.DB;
+  const [keepRes, mergeRes, mergeContactsRes] = await db.batch([
+    db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(keepId),
+    db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(mergeId),
+    db.prepare(`SELECT * FROM company_contacts WHERE company_id = ?`).bind(mergeId),
+  ]);
+
+  const keep = keepRes.results[0] as Company | undefined;
+  const merge = mergeRes.results[0] as Company | undefined;
+  if (!keep || !merge) {
+    return c.json({ error: 'إحدى الشركتين غير موجودة' }, 404);
+  }
+
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
+
+  // 1. Copy contacts from merge_id into keep_id with INSERT OR IGNORE
+  for (const ct of mergeContactsRes.results as CompanyContact[]) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO company_contacts (
+            id, company_id, contact_type, value, phone_type, owner_name, owner_role,
+            is_primary, whatsapp_consent, whatsapp_consent_at,
+            source_type, source_url, fetched_at, last_verified, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          crypto.randomUUID(),
+          keepId,
+          ct.contact_type,
+          ct.value,
+          ct.phone_type,
+          ct.owner_name,
+          ct.owner_role,
+          ct.whatsapp_consent,
+          ct.whatsapp_consent_at,
+          ct.source_type,
+          ct.source_url,
+          ct.fetched_at,
+          ct.last_verified,
+          ct.created_at,
+          now
+        )
+    );
+  }
+
+  // 2. Reassign calls, visits, messages to keep_id
+  stmts.push(
+    db.prepare(`UPDATE calls SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
+    db.prepare(`UPDATE visits SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
+    db.prepare(`UPDATE messages SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId)
+  );
+
+  // 3. Fill empty fields on keep_id from merge_id
+  const mergedNotes =
+    keep.notes && merge.notes
+      ? `${keep.notes}\n---\n${merge.notes}`
+      : keep.notes || merge.notes || null;
+
+  const nextHasDev =
+    keep.has_developers === 'unknown' && merge.has_developers !== 'unknown'
+      ? merge.has_developers
+      : keep.has_developers;
+
+  const nextLat = keep.lat ?? merge.lat;
+  const nextLng = keep.lng ?? merge.lng;
+  const nextCoordsSource = keep.lat !== null ? keep.coords_source : merge.coords_source;
+  const nextCoordsExpires = keep.lat !== null ? keep.coords_expires_at : merge.coords_expires_at;
+
+  stmts.push(
+    db
+      .prepare(
+        `UPDATE companies SET
+          name_ar = COALESCE(NULLIF(name_ar, ''), ?),
+          name_en = COALESCE(NULLIF(name_en, ''), ?),
+          category = COALESCE(NULLIF(category, ''), ?),
+          specialty = COALESCE(NULLIF(specialty, ''), ?),
+          cr_number = COALESCE(NULLIF(cr_number, ''), ?),
+          district = COALESCE(NULLIF(district, ''), ?),
+          address = COALESCE(NULLIF(address, ''), ?),
+          lat = ?,
+          lng = ?,
+          coords_source = ?,
+          coords_expires_at = ?,
+          website = COALESCE(NULLIF(website, ''), ?),
+          domain = COALESCE(NULLIF(domain, ''), ?),
+          place_id = COALESCE(NULLIF(place_id, ''), ?),
+          has_developers = ?,
+          notes = ?,
+          last_contact_at = COALESCE(last_contact_at, ?),
+          next_follow_up_at = COALESCE(next_follow_up_at, ?),
+          updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        merge.name_ar,
+        merge.name_en,
+        merge.category,
+        merge.specialty,
+        merge.cr_number,
+        merge.district,
+        merge.address,
+        nextLat,
+        nextLng,
+        nextCoordsSource,
+        nextCoordsExpires,
+        merge.website,
+        merge.domain,
+        merge.place_id,
+        nextHasDev,
+        mergedNotes,
+        merge.last_contact_at,
+        merge.next_follow_up_at,
+        now,
+        keepId
+      )
+  );
+
+  // 4. Delete merge_id (cascades remaining duplicate contacts on merge_id)
+  stmts.push(db.prepare(`DELETE FROM companies WHERE id = ?`).bind(mergeId));
+
+  await db.batch(stmts);
+
+  const updatedKeep = await db
+    .prepare(`SELECT * FROM companies WHERE id = ?`)
+    .bind(keepId)
+    .first<Company>();
+
+  return c.json({
+    ok: true,
+    keep_id: keepId,
+    merged_id: mergeId,
+    company: updatedKeep,
+  });
+});

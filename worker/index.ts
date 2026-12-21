@@ -3,6 +3,8 @@ import { accessAuthMiddleware, type WorkerEnv } from './auth';
 import { companiesRouter } from './routes/companies';
 import { activitiesRouter } from './routes/activities';
 import { assetsRouter } from './routes/assets';
+import { phase3Router } from './routes/phase3';
+import { statsRouter } from './routes/stats';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -54,5 +56,7 @@ app.get('/cv/:token', async (c) => {
 app.route('/api/companies', companiesRouter);
 app.route('/api', activitiesRouter);
 app.route('/api', assetsRouter);
+app.route('/api', phase3Router);
+app.route('/api', statsRouter);
 
 export default app;

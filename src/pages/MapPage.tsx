@@ -1,0 +1,752 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  ExternalLink,
+  KeyRound,
+  LocateFixed,
+  MapPin,
+  Navigation,
+  Phone,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import type { Company, PipelineStatus } from '../../shared/types';
+import {
+  PHONE_TYPE_LABELS,
+  PIPELINE_LABELS,
+  haversineKm,
+} from '../../shared/utils';
+
+interface MapPageProps {
+  onOpenCompany: (id: string) => void;
+}
+
+interface ListResponse {
+  items: Company[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+// Minimal runtime shape for Google Maps JS API (loaded dynamically only when key is provided)
+interface GMapInstance {
+  getZoom: () => number | undefined;
+  setZoom: (z: number) => void;
+  panTo: (pos: { lat: number; lng: number }) => void;
+  fitBounds: (bounds: unknown, padding?: number) => void;
+  addListener: (event: string, cb: () => void) => { remove: () => void };
+}
+
+interface GMarkerInstance {
+  setMap: (map: GMapInstance | null) => void;
+  addListener: (event: string, cb: () => void) => void;
+}
+
+interface GWindow extends Window {
+  google?: {
+    maps?: {
+      Map: new (el: HTMLElement, opts: Record<string, unknown>) => GMapInstance;
+      Marker: new (opts: Record<string, unknown>) => GMarkerInstance;
+      LatLngBounds: new () => { extend: (pos: { lat: number; lng: number }) => void };
+      SymbolPath: { CIRCLE: unknown };
+    };
+  };
+}
+
+const STORAGE_KEY = 'ziyarat_gmaps_key';
+const JEDDAH_CENTER = { lat: 21.5433, lng: 39.1728 };
+
+function getEnvMapsKey(): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return (env?.VITE_GOOGLE_MAPS_API_KEY ?? '').trim();
+}
+
+function getSavedMapsKey(): string {
+  try {
+    return (localStorage.getItem(STORAGE_KEY) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+let activeScriptKey = '';
+let mapsLoadPromise: Promise<void> | null = null;
+
+function loadGoogleMapsScript(apiKey: string): Promise<void> {
+  const win = window as GWindow;
+  if (win.google?.maps && activeScriptKey === apiKey) {
+    return Promise.resolve();
+  }
+  if (mapsLoadPromise && activeScriptKey === apiKey) {
+    return mapsLoadPromise;
+  }
+
+  activeScriptKey = apiKey;
+  mapsLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-ziyarat-gmaps="1"]');
+    if (existing) existing.remove();
+
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&language=ar&region=SA`;
+    script.async = true;
+    script.defer = true;
+    script.dataset.ziyaratGmaps = '1';
+    script.onload = () => {
+      if ((window as GWindow).google?.maps) {
+        resolve();
+      } else {
+        reject(new Error('لم يتم تهيئة خرائط Google بشكل صحيح'));
+      }
+    };
+    script.onerror = () => {
+      mapsLoadPromise = null;
+      reject(new Error('تعذر تحميل Google Maps JS API — تحقق من المفتاح والاتصال'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return mapsLoadPromise;
+}
+
+interface ClusterBucket {
+  id: string;
+  lat: number;
+  lng: number;
+  items: Company[];
+}
+
+function clusterCompanies(companies: Company[], zoom: number): ClusterBucket[] {
+  if (zoom >= 15 || companies.length <= 1) {
+    return companies.map((c) => ({
+      id: c.id,
+      lat: c.lat as number,
+      lng: c.lng as number,
+      items: [c],
+    }));
+  }
+
+  // Grid-based clustering scaled by zoom level
+  const cellDeg = (360 / Math.pow(2, zoom)) * 0.45;
+  const buckets = new Map<string, Company[]>();
+
+  for (const c of companies) {
+    if (c.lat === null || c.lng === null) continue;
+    const gx = Math.floor(c.lat / cellDeg);
+    const gy = Math.floor(c.lng / cellDeg);
+    const key = `${gx}:${gy}`;
+    const list = buckets.get(key);
+    if (list) list.push(c);
+    else buckets.set(key, [c]);
+  }
+
+  const result: ClusterBucket[] = [];
+  for (const [key, list] of buckets.entries()) {
+    const avgLat = list.reduce((acc, x) => acc + (x.lat as number), 0) / list.length;
+    const avgLng = list.reduce((acc, x) => acc + (x.lng as number), 0) / list.length;
+    result.push({ id: key, lat: avgLat, lng: avgLng, items: list });
+  }
+  return result;
+}
+
+export function MapPage({ onOpenCompany }: MapPageProps) {
+  const envKey = getEnvMapsKey();
+  const [localKey, setLocalKey] = useState<string>(() => getSavedMapsKey());
+  const [keyInput, setKeyInput] = useState<string>(() => getSavedMapsKey());
+  const [showKeyConfig, setShowKeyConfig] = useState(false);
+
+  const effectiveKey = envKey || localKey;
+
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters
+  const [clsFilter, setClsFilter] = useState<'active' | 'A' | 'B'>('active');
+  const [statusFilter, setStatusFilter] = useState<'' | PipelineStatus>('');
+
+  // Selected company on map
+  const [selected, setSelected] = useState<Company | null>(null);
+
+  // User location for sorting nearest companies in fallback or centering map
+  const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+
+  // Google Map state
+  const mapElRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<GMapInstance | null>(null);
+  const markersRef = useRef<GMarkerInstance[]>([]);
+  const [mapsReady, setMapsReady] = useState(false);
+  const [mapsError, setMapsError] = useState<string | null>(null);
+  const [zoomLevel, setZoomLevel] = useState(12);
+
+  const fetchGeocodedCompanies = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const first = await apiFetch<ListResponse>('/api/companies?class=active&limit=50&page=1');
+      let all = [...first.items];
+      const maxPages = Math.min(first.totalPages, 6);
+      if (maxPages > 1) {
+        const rest = await Promise.all(
+          Array.from({ length: maxPages - 1 }, (_, idx) =>
+            apiFetch<ListResponse>(`/api/companies?class=active&limit=50&page=${idx + 2}`)
+          )
+        );
+        for (const r of rest) {
+          all = all.concat(r.items);
+        }
+      }
+      setCompanies(all.filter((c) => c.lat !== null && c.lng !== null));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركات للخريطة');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchGeocodedCompanies();
+  }, []);
+
+  const filtered = useMemo(() => {
+    return companies.filter((c) => {
+      if (clsFilter === 'A' && c.company_class !== 'A') return false;
+      if (clsFilter === 'B' && c.company_class !== 'B') return false;
+      if (statusFilter && c.pipeline_status !== statusFilter) return false;
+      return true;
+    });
+  }, [companies, clsFilter, statusFilter]);
+
+  const nearestList = useMemo(() => {
+    const origin = userPos ?? JEDDAH_CENTER;
+    return filtered
+      .map((c) => ({
+        company: c,
+        distanceKm: Number(haversineKm(origin.lat, origin.lng, c.lat as number, c.lng as number).toFixed(1)),
+      }))
+      .sort((a, b) => a.distanceKm - b.distanceKm);
+  }, [filtered, userPos]);
+
+  // Load Google Maps script when key is available
+  useEffect(() => {
+    if (!effectiveKey) {
+      setMapsReady(false);
+      setMapsError(null);
+      mapRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    setMapsError(null);
+    loadGoogleMapsScript(effectiveKey)
+      .then(() => {
+        if (!cancelled) setMapsReady(true);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMapsReady(false);
+          setMapsError(err instanceof Error ? err.message : 'فشل تحميل خرائط Google');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveKey]);
+
+  // Initialize Google Map instance
+  useEffect(() => {
+    if (!mapsReady || !mapElRef.current) return;
+    const gmaps = (window as GWindow).google?.maps;
+    if (!gmaps) return;
+
+    const map = new gmaps.Map(mapElRef.current, {
+      center: userPos ?? JEDDAH_CENTER,
+      zoom: 12,
+      mapTypeControl: false,
+      streetViewControl: false,
+      fullscreenControl: true,
+    });
+    mapRef.current = map;
+
+    const idleListener = map.addListener('idle', () => {
+      const z = map.getZoom();
+      if (typeof z === 'number') setZoomLevel(z);
+    });
+
+    return () => {
+      idleListener.remove();
+      markersRef.current.forEach((m) => m.setMap(null));
+      markersRef.current = [];
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapsReady]);
+
+  // Render clustered markers on Google Map
+  useEffect(() => {
+    const map = mapRef.current;
+    const gmaps = (window as GWindow).google?.maps;
+    if (!mapsReady || !map || !gmaps) return;
+
+    markersRef.current.forEach((m) => m.setMap(null));
+    markersRef.current = [];
+
+    const clusters = clusterCompanies(filtered, zoomLevel);
+
+    for (const bucket of clusters) {
+      if (bucket.items.length > 1) {
+        const count = bucket.items.length;
+        const marker = new gmaps.Marker({
+          position: { lat: bucket.lat, lng: bucket.lng },
+          map,
+          label: {
+            text: String(count),
+            color: '#ffffff',
+            fontWeight: 'bold',
+            fontSize: '12px',
+          },
+          icon: {
+            path: gmaps.SymbolPath.CIRCLE,
+            scale: count >= 20 ? 22 : count >= 10 ? 19 : 16,
+            fillColor: '#0f766e',
+            fillOpacity: 0.92,
+            strokeColor: '#ffffff',
+            strokeWeight: 2,
+          },
+          title: `${count} شركة`,
+        });
+        marker.addListener('click', () => {
+          const curZoom = map.getZoom() ?? 12;
+          map.panTo({ lat: bucket.lat, lng: bucket.lng });
+          map.setZoom(Math.min(curZoom + 2, 16));
+        });
+        markersRef.current.push(marker);
+      } else {
+        const comp = bucket.items[0];
+        const fillColor =
+          comp.company_class === 'A'
+            ? '#059669'
+            : comp.company_class === 'B'
+            ? '#d97706'
+            : '#78716c';
+        const marker = new gmaps.Marker({
+          position: { lat: bucket.lat, lng: bucket.lng },
+          map,
+          icon: {
+            path: gmaps.SymbolPath.CIRCLE,
+            scale: selected?.id === comp.id ? 11 : 8.5,
+            fillColor,
+            fillOpacity: 0.95,
+            strokeColor: '#ffffff',
+            strokeWeight: 2,
+          },
+          title: comp.name_display,
+        });
+        marker.addListener('click', () => {
+          setSelected(comp);
+          map.panTo({ lat: bucket.lat, lng: bucket.lng });
+        });
+        markersRef.current.push(marker);
+      }
+    }
+  }, [mapsReady, filtered, zoomLevel, selected]);
+
+  const handleSaveKey = () => {
+    const trimmed = keyInput.trim();
+    if (!trimmed) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, trimmed);
+    } catch {
+      // ignore storage errors
+    }
+    setLocalKey(trimmed);
+    setShowKeyConfig(false);
+  };
+
+  const handleClearKey = () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setLocalKey('');
+    setKeyInput('');
+    setMapsReady(false);
+    setMapsError(null);
+  };
+
+  const handleLocateMe = () => {
+    if (!navigator.geolocation) return;
+    setGeoLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setUserPos(coords);
+        setGeoLoading(false);
+        if (mapRef.current) {
+          mapRef.current.panTo(coords);
+          mapRef.current.setZoom(13);
+        }
+      },
+      () => {
+        setGeoLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight">خريطة الشركات</h2>
+          <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">
+            {loading ? 'جارٍ تحميل الإحداثيات...' : `${filtered.length} شركة بإحداثيات جغرافية في جدة`}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleLocateMe}
+            disabled={geoLoading}
+            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <LocateFixed className={`w-4 h-4 text-teal-700 dark:text-teal-400 ${geoLoading ? 'animate-pulse' : ''}`} />
+            <span>موقعي</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowKeyConfig((v) => !v)}
+            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>مفتاح الخريطة</span>
+          </button>
+          <button
+            type="button"
+            onClick={fetchGeocodedCompanies}
+            aria-label="تحديث"
+            className="touch-target w-11 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center justify-center"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* Inline API Key Manager (when toggled or no key configured) */}
+      {showKeyConfig && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-sm">مفتاح Google Maps JS API (محلي في المتصفح)</h3>
+            <button type="button" onClick={() => setShowKeyConfig(false)} className="touch-target flex items-center justify-center rounded-xl">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {envKey ? (
+            <p className="text-xs text-emerald-700 dark:text-emerald-400">
+              يتم استخدام المفتاح المعيّن في متغير البيئة <code dir="ltr">VITE_GOOGLE_MAPS_API_KEY</code>.
+            </p>
+          ) : (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                dir="ltr"
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder="AIzaSy..."
+                className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleSaveKey}
+                disabled={!keyInput.trim()}
+                className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium disabled:opacity-50"
+              >
+                حفظ المفتاح
+              </button>
+              {localKey && (
+                <button
+                  type="button"
+                  onClick={handleClearKey}
+                  className="touch-target px-3.5 rounded-xl border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-sm font-medium inline-flex items-center justify-center gap-1"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>مسح</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Filter Strip: Class (A / B / الكل) + Pipeline Status */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {[
+            { id: 'active', label: 'الكل' },
+            { id: 'A', label: 'فئة A' },
+            { id: 'B', label: 'فئة B' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setClsFilter(tab.id as 'active' | 'A' | 'B')}
+              className={`touch-target px-3.5 rounded-xl text-xs font-medium shrink-0 transition-colors ${
+                clsFilter === tab.id
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <select
+          aria-label="تصفية حسب المرحلة"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as '' | PipelineStatus)}
+          className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs sm:text-sm font-medium"
+        >
+          <option value="">كل المراحل</option>
+          {Object.entries(PIPELINE_LABELS).map(([k, v]) => (
+            <option key={k} value={k}>{v}</option>
+          ))}
+        </select>
+      </div>
+
+      {error && (
+        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
+          {error}
+        </div>
+      )}
+
+      {/* Interactive Google Map OR Setup Guide + Nearest List */}
+      {effectiveKey ? (
+        <div className="space-y-3">
+          {mapsError && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-sm flex flex-wrap items-center justify-between gap-2">
+              <span>{mapsError}</span>
+              {!envKey && (
+                <button
+                  type="button"
+                  onClick={handleClearKey}
+                  className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-medium"
+                >
+                  تغيير المفتاح
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="relative rounded-2xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-100 dark:bg-stone-900">
+            <div ref={mapElRef} className="w-full h-[55vh] min-h-[340px]" />
+            {!mapsReady && !mapsError && (
+              <div className="absolute inset-0 flex items-center justify-center bg-stone-100/80 dark:bg-stone-900/80 text-sm text-stone-600 dark:text-stone-300">
+                جارٍ تحميل خرائط Google...
+              </div>
+            )}
+
+            {/* Legend */}
+            <div className="absolute top-3 right-3 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 border border-stone-200 dark:border-stone-800 shadow-sm flex items-center gap-3 text-[11px]">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> فئة A
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-600" /> فئة B
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-teal-700" /> تجمع
+              </span>
+            </div>
+          </div>
+
+          {/* Selected Company Info Card */}
+          {selected && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border-2 border-teal-600/60 shadow-sm space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        selected.company_class === 'A'
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                      }`}
+                    >
+                      فئة {selected.company_class}
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+                      {PIPELINE_LABELS[selected.pipeline_status] ?? selected.pipeline_status}
+                    </span>
+                  </div>
+                  <h3 className="font-bold text-base leading-snug">{selected.name_display}</h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    {selected.district ? `حي ${selected.district}` : selected.address || 'جدة'}
+                    {selected.category ? ` · ${selected.category}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="touch-target flex items-center justify-center rounded-xl text-stone-400 hover:text-stone-600"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenCompany(selected.id)}
+                  className="flex-1 touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5"
+                >
+                  <Building2 className="w-4 h-4" />
+                  <span>فتح الشركة</span>
+                </button>
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${selected.lat},${selected.lng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 hover:bg-stone-50 dark:hover:bg-stone-800 text-sm font-medium inline-flex items-center justify-center gap-1.5"
+                >
+                  <Navigation className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                  <span>اتجاهات Google Maps</span>
+                </a>
+                {selected.primary_phone && (
+                  <a
+                    href={`tel:${selected.primary_phone}`}
+                    className="touch-target w-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center"
+                    aria-label="اتصال"
+                  >
+                    <Phone className="w-4 h-4" />
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Setup Guide Card */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                <MapPin className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-bold text-base">تفعيل خريطة Google التفاعلية</h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+                  لم يتم ضبط مفتاح <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">VITE_GOOGLE_MAPS_API_KEY</code> بعد.
+                  يمكنك لصق مفتاح Google Maps JavaScript API أدناه لحفظه محلياً في المتصفح والتجربة فوراً دون إعادة البناء، أو إضافته إلى ملف <code dir="ltr">.env</code>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                dir="ltr"
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder="AIzaSy... (Google Maps JavaScript API Key)"
+                className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleSaveKey}
+                disabled={!keyInput.trim()}
+                className="touch-target px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium disabled:opacity-50"
+              >
+                حفظ وتفعيل الخريطة
+              </button>
+            </div>
+          </div>
+
+          {/* Fallback List of Nearest Geocoded Companies */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm text-stone-700 dark:text-stone-200">
+                أقرب الشركات المحددة جغرافياً ({nearestList.length})
+              </h3>
+              <span className="text-[11px] text-stone-500">
+                {userPos ? 'مرتبة حسب موقعك الحالي' : 'مرتبة من وسط جدة'}
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="space-y-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-20 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+                ))}
+              </div>
+            ) : nearestList.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
+                لا توجد شركات بإحداثيات جغرافية مطابقة للفلاتر الحالية.
+              </div>
+            ) : (
+              nearestList.slice(0, 30).map(({ company: comp, distanceKm }) => (
+                <div
+                  key={comp.id}
+                  className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenCompany(comp.id)}
+                    className="flex-1 min-w-0 text-right space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                          comp.company_class === 'A'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        }`}
+                      >
+                        فئة {comp.company_class}
+                      </span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
+                        {distanceKm} كم
+                      </span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+                        {PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}
+                      </span>
+                    </div>
+                    <h4 className="font-bold text-sm truncate">{comp.name_display}</h4>
+                    <div className="text-xs text-stone-500 dark:text-stone-400 flex flex-wrap items-center gap-2">
+                      <span>{comp.district || comp.address || 'جدة'}</span>
+                      {comp.primary_phone && comp.primary_phone_type && (
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[comp.primary_phone_type].badge}`}>
+                          {PHONE_TYPE_LABELS[comp.primary_phone_type].ar}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&destination=${comp.lat},${comp.lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="touch-target px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      <span>اتجاهات</span>
+                      <ExternalLink className="w-3 h-3 opacity-80" />
+                    </a>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

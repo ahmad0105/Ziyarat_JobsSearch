@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ClipboardPaste,
   Filter,
+  GitMerge,
   LocateFixed,
   Navigation,
   Phone,
@@ -14,6 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
+import { DedupModal } from '../components/DedupModal';
 import type { Company, PhoneType } from '../../shared/types';
 import {
   JEDDAH_DISTRICTS,
@@ -89,6 +91,7 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
 
   // CSV Import Modal
   const [showImport, setShowImport] = useState(false);
+  const [showDedup, setShowDedup] = useState(false);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; inserted: number; updated: number; running: boolean; error?: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -277,7 +280,15 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
             {geo ? ` ضمن ${geo.maxKm} كم من موقعك` : ''}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDedup(true)}
+            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-sm font-medium inline-flex items-center gap-1.5"
+          >
+            <GitMerge className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>كشف المكررات</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowImport(true)}
@@ -889,6 +900,13 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
             )}
           </div>
         </div>
+      )}
+      {/* Dedup Modal */}
+      {showDedup && (
+        <DedupModal
+          onClose={() => setShowDedup(false)}
+          onMerged={() => fetchList(1)}
+        />
       )}
     </div>
   );

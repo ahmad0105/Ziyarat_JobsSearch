@@ -6,6 +6,9 @@ import { CompanyDetailPage } from './pages/CompanyDetailPage';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { CvPage } from './pages/CvPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { MapPage } from './pages/MapPage';
+import { StatsPage } from './pages/StatsPage';
+import { useOfflineQueue } from './lib/offlineQueue';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('today');
@@ -19,6 +22,7 @@ export default function App() {
   });
 
   const [offline, setOffline] = useState(!navigator.onLine);
+  const { pendingCount, syncing, lastSyncMessage, syncNow } = useOfflineQueue();
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -53,6 +57,10 @@ export default function App() {
       dark={dark}
       onToggleDark={() => setDark((d) => !d)}
       offline={offline}
+      pendingSyncCount={pendingCount}
+      syncing={syncing}
+      lastSyncMessage={lastSyncMessage}
+      onSyncNow={() => void syncNow()}
     >
       {selectedCompanyId ? (
         <CompanyDetailPage
@@ -80,20 +88,9 @@ export default function App() {
       ) : activeTab === 'settings' ? (
         <SettingsPage />
       ) : activeTab === 'map' ? (
-        <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center space-y-2">
-          <h2 className="font-bold text-lg">الخريطة + التحقق عبر Google Places</h2>
-          <p className="text-sm text-stone-500 max-w-md mx-auto">
-            مخطط لها في المرحلة الثالثة (Phase 3) بعد إضافة مفاتيح Google Maps/Places المقيدة.
-            حالياً يمكنك استخدام زر «الأقرب لي» وروابط الاتجاهات المباشرة في صفحة الشركات.
-          </p>
-        </div>
+        <MapPage onOpenCompany={handleOpenCompany} />
       ) : (
-        <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center space-y-2">
-          <h2 className="font-bold text-lg">الإحصائيات وتقييم الأولوية</h2>
-          <p className="text-sm text-stone-500 max-w-md mx-auto">
-            مخطط لها في المرحلة الرابعة (Phase 4) مع المزامنة الكاملة دون اتصال.
-          </p>
-        </div>
+        <StatsPage onOpenCompany={handleOpenCompany} />
       )}
     </Layout>
   );

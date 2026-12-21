@@ -9,6 +9,8 @@ import {
   Settings,
   Sun,
   BarChart3,
+  CheckCircle2,
+  RefreshCw,
   WifiOff,
 } from 'lucide-react';
 
@@ -27,6 +29,10 @@ interface LayoutProps {
   dark: boolean;
   onToggleDark: () => void;
   offline: boolean;
+  pendingSyncCount?: number;
+  syncing?: boolean;
+  lastSyncMessage?: string | null;
+  onSyncNow?: () => void;
   children: React.ReactNode;
 }
 
@@ -38,12 +44,23 @@ const PRIMARY_NAV: { id: NavTab; label: string; icon: React.ComponentType<{ clas
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ];
 
-const SECONDARY_NAV: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }>; phase: string }[] = [
-  { id: 'map', label: 'الخريطة', icon: MapPin, phase: 'المرحلة 3' },
-  { id: 'stats', label: 'الإحصائيات', icon: BarChart3, phase: 'المرحلة 4' },
+const SECONDARY_NAV: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'map', label: 'الخريطة', icon: MapPin },
+  { id: 'stats', label: 'الإحصائيات', icon: BarChart3 },
 ];
 
-export function Layout({ activeTab, onNavigate, dark, onToggleDark, offline, children }: LayoutProps) {
+export function Layout({
+  activeTab,
+  onNavigate,
+  dark,
+  onToggleDark,
+  offline,
+  pendingSyncCount = 0,
+  syncing = false,
+  lastSyncMessage = null,
+  onSyncNow,
+  children,
+}: LayoutProps) {
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100">
       {/* Desktop Right Sidebar (RTL) */}
@@ -98,19 +115,14 @@ export function Layout({ activeTab, onNavigate, dark, onToggleDark, offline, chi
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.id)}
-                  className={`w-full touch-target flex items-center justify-between px-3.5 rounded-xl text-sm font-medium transition-colors ${
+                  className={`w-full touch-target flex items-center gap-3 px-3.5 rounded-xl text-sm font-medium transition-colors ${
                     active
                       ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300'
-                      : 'text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800/70'
+                      : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/70'
                   }`}
                 >
-                  <span className="flex items-center gap-3">
-                    <Icon className="w-5 h-5 shrink-0" />
-                    <span>{item.label}</span>
-                  </span>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                    {item.phase}
-                  </span>
+                  <Icon className="w-5 h-5 shrink-0" />
+                  <span>{item.label}</span>
                 </button>
               );
             })}
@@ -135,20 +147,66 @@ export function Layout({ activeTab, onNavigate, dark, onToggleDark, offline, chi
             </div>
             <span className="font-bold text-base">زيارات</span>
           </div>
-          <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label={dark ? 'الوضع الفاتح' : 'الوضع الداكن'}
-            className="touch-target flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300"
-          >
-            {dark ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-          </button>
+          <div className="flex items-center gap-1">
+            {SECONDARY_NAV.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  aria-label={item.label}
+                  className={`touch-target px-2.5 flex items-center justify-center gap-1 rounded-xl text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300'
+                      : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="hidden xs:inline">{item.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={onToggleDark}
+              aria-label={dark ? 'الوضع الفاتح' : 'الوضع الداكن'}
+              className="touch-target flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300"
+            >
+              {dark ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+          </div>
         </header>
 
         {offline && (
           <div className="bg-amber-600 text-white text-xs sm:text-sm px-4 py-2 flex items-center justify-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>أنت غير متصل بالإنترنت — يتم حفظ مسوداتك محلياً ولن تضيع أي مدخلات.</span>
+          </div>
+        )}
+
+        {pendingSyncCount > 0 && (
+          <div className="bg-teal-700 dark:bg-teal-900 text-white text-xs sm:text-sm px-4 py-2 flex flex-wrap items-center justify-center gap-3">
+            <span>بانتظار المزامنة: {pendingSyncCount} عملية</span>
+            {onSyncNow && (
+              <button
+                type="button"
+                onClick={onSyncNow}
+                disabled={syncing || offline}
+                className="touch-target px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? 'جارٍ المزامنة...' : 'مزامنة الآن'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {lastSyncMessage && pendingSyncCount === 0 && (
+          <div className="bg-emerald-600 dark:bg-emerald-800 text-white text-xs sm:text-sm px-4 py-2 flex items-center justify-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{lastSyncMessage}</span>
           </div>
         )}
 

@@ -51,6 +51,7 @@ import {
   normalizeSaudiPhone,
   renderTemplate,
 } from '../../shared/utils';
+import { CompanyPhase3Tools } from '../components/CompanyPhase3Tools';
 
 interface DetailData {
   company: Company;
@@ -546,6 +547,9 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       {/* SUBTAB 1: OVERVIEW (Contacts + Info + Timeline + Provenance) */}
       {subTab === 'overview' && (
         <div className="space-y-4">
+          {/* Phase 3 Verification & Website Tools */}
+          <CompanyPhase3Tools company={company} onUpdated={loadAll} />
+
           {/* Contacts */}
           <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
             <div className="flex items-center justify-between">
