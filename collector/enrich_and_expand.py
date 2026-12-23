@@ -294,59 +294,213 @@ def fetch_osm_jeddah_tech():
       way["office"~"^(it|software|tech|telecommunication)$"](21.30,39.05,21.82,39.38);
       node["name"~"برمج|Software|Tech|تقنية المعلومات",i]["office"](21.30,39.05,21.82,39.38);
     );
-    out center 200;
+    out center 250;
     """
-    url = "https://overpass-api.de/api/interpreter"
-    req = urllib.request.Request(
-        url,
-        data=("data=" + urllib.parse.quote(overpass_query)).encode("utf-8"),
-        headers={"User-Agent": USER_AGENT, "Content-Type": "application/x-www-form-urlencoded"},
-    )
+    mirrors = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ]
+    payload = ("data=" + urllib.parse.quote(overpass_query)).encode("utf-8")
+    data = None
+    for url in mirrors:
+        try:
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"User-Agent": USER_AGENT, "Content-Type": "application/x-www-form-urlencoded"},
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                print(f"[OSM Overpass] OK via {url}")
+                break
+        except Exception as e:
+            print(f"[OSM Overpass] Mirror failed ({url}): {e}")
+    if not data:
+        return []
+
     results = []
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        for el in data.get("elements", []):
-            tags = el.get("tags") or {}
-            name = (tags.get("name:ar") or tags.get("name") or tags.get("name:en") or "").strip()
-            if not name or EXCLUDE_OSM_RE.search(name):
+    for el in data.get("elements", []):
+        tags = el.get("tags") or {}
+        name = (tags.get("name:ar") or tags.get("name") or tags.get("name:en") or "").strip()
+        if not name or EXCLUDE_OSM_RE.search(name):
+            continue
+        lat = el.get("lat") or (el.get("center") or {}).get("lat")
+        lng = el.get("lon") or (el.get("center") or {}).get("lon")
+        raw_phone = tags.get("phone") or tags.get("contact:phone") or ""
+        phone = clean_saudi_phone(raw_phone)
+        email = (tags.get("email") or tags.get("contact:email") or "").strip().lower()
+        website = (tags.get("website") or tags.get("contact:website") or "").strip()
+        addr = " ".join(filter(None, [tags.get("addr:street"), tags.get("addr:suburb"), tags.get("addr:district")]))
+        dist = infer_district(addr, str(lat or ""), str(lng or ""))
+        office = tags.get("office", "it")
+        results.append({
+            "class": "A" if office in ("it", "software", "tech") else "B",
+            "name": name,
+            "category": f"osm_{office}",
+            "phones": phone,
+            "phone_types": classify_phone(phone) if phone else "",
+            "emails": email,
+            "websites": website,
+            "district": dist,
+            "address": addr,
+            "lat": f"{lat:.6f}" if lat else "",
+            "lng": f"{lng:.6f}" if lng else "",
+            "confidence": "0.80",
+            "low_confidence": "0",
+            "filter_reason": f"osm_office:{office}",
+            "has_developers": "yes" if office == "software" else "unknown",
+            "careers_url": "",
+            "detected_tech_stack": "",
+            "hiring_signal": "unknown",
+            "source_type": "openstreetmap",
+            "source_url": f"https://www.openstreetmap.org/{el.get('type')}/{el.get('id')}",
+            "source_id": f"osm:{el.get('type')}:{el.get('id')}",
+            "fetched_at": NOW_ISO,
+        })
+    return results
+
+
+def fetch_search_api_discovery():
+    """
+    Optional legal free-tier web search discovery using Tavily (1,000/mo free) or Serper (2,500 one-time free).
+    Set TAVILY_API_KEY or SERPER_API_KEY in your shell before running.
+    Zero scraping of Google Maps or LinkedIn — skips social/directory domains.
+    """
+    tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
+    serper_key = os.environ.get("SERPER_API_KEY", "").strip()
+    if not tavily_key and not serper_key:
+        print("[Search API] Skipped (set TAVILY_API_KEY or SERPER_API_KEY to enable)")
+        return []
+
+    skip_domains = {
+        "linkedin.com", "facebook.com", "instagram.com", "twitter.com", "x.com",
+        "youtube.com", "tiktok.com", "google.com", "wikipedia.org", "clutch.co",
+        "goodfirms.co", "glassdoor.com", "indeed.com", "bayt.com", "naukrigulf.com",
+        "tanqeeb.com", "haraj.com.sa", "saudiyellowpages.com", "yellowpages.com.sa",
+    }
+    queries = [
+        '"شركة برمجة" "جدة" site:.sa',
+        '"تطوير تطبيقات" "جدة" site:.sa',
+        '"software company" "Jeddah" careers',
+        '"tech startup" "Jeddah" site:.sa',
+        '"شركة تقنية معلومات" "الروضة" OR "الحمراء" "جدة"',
+        '"SaaS" OR "ERP" "Jeddah" "Saudi Arabia"',
+    ]
+
+    found = []
+    seen_dom = set()
+
+    for q in queries:
+        hits = []
+        try:
+            if tavily_key:
+                body = json.dumps({"api_key": tavily_key, "query": q, "max_results": 10}).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://api.tavily.com/search",
+                    data=body,
+                    headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    for r in data.get("results", []):
+                        hits.append((r.get("title") or "", r.get("url") or "", r.get("content") or ""))
+            elif serper_key:
+                body = json.dumps({"q": q, "gl": "sa", "num": 10}).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://google.serper.dev/search",
+                    data=body,
+                    headers={"Content-Type": "application/json", "X-API-KEY": serper_key, "User-Agent": USER_AGENT},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    for r in data.get("organic", []):
+                        hits.append((r.get("title") or "", r.get("link") or "", r.get("snippet") or ""))
+        except Exception as e:
+            print(f"[Search API] Query failed ({q}): {e}")
+            continue
+
+        for title, url, snippet in hits:
+            dom = extract_domain(url)
+            if not dom or dom in seen_dom or any(sd in dom for sd in skip_domains):
                 continue
-            lat = el.get("lat") or (el.get("center") or {}).get("lat")
-            lng = el.get("lon") or (el.get("center") or {}).get("lon")
-            raw_phone = tags.get("phone") or tags.get("contact:phone") or ""
-            phone = clean_saudi_phone(raw_phone)
-            email = (tags.get("email") or tags.get("contact:email") or "").strip().lower()
-            website = (tags.get("website") or tags.get("contact:website") or "").strip()
-            addr = " ".join(filter(None, [tags.get("addr:street"), tags.get("addr:suburb"), tags.get("addr:district")]))
-            dist = infer_district(addr, str(lat or ""), str(lng or ""))
-            office = tags.get("office", "it")
-            results.append({
-                "class": "A" if office in ("it", "software", "tech") else "B",
-                "name": name,
-                "category": f"osm_{office}",
-                "phones": phone,
-                "phone_types": classify_phone(phone) if phone else "",
-                "emails": email,
-                "websites": website,
+            # Require Jeddah context in snippet/title/domain to reduce Riyadh noise
+            blob = f"{title} {snippet} {url}".lower()
+            if not ("jeddah" in blob or "جدة" in blob or "جده" in blob):
+                continue
+            seen_dom.add(dom)
+            clean_name = re.split(r"\s[-|–—]\s", title)[0].strip()[:80] or dom
+            dist = infer_district(f"{title} {snippet}", "", "")
+            pm = re.search(r"(?:\+?966|00966|0)?(?:5\d{8}|1[1-7]\d{7}|9200\d{5}|800\d{7})", snippet)
+            extracted_phone = clean_saudi_phone(pm.group(0)) if pm else ""
+            found.append({
+                "class": "B",
+                "name": clean_name,
+                "category": "search_discovery",
+                "phones": extracted_phone,
+                "phone_types": classify_phone(extracted_phone) if extracted_phone else "",
+                "emails": "",
+                "websites": f"https://{dom}",
                 "district": dist,
-                "address": addr,
-                "lat": f"{lat:.6f}" if lat else "",
-                "lng": f"{lng:.6f}" if lng else "",
-                "confidence": "0.80",
+                "address": "جدة",
+                "lat": "",
+                "lng": "",
+                "confidence": "0.60",
                 "low_confidence": "0",
-                "filter_reason": f"osm_office:{office}",
-                "has_developers": "yes" if office == "software" else "unknown",
+                "filter_reason": f"search_api:{'tavily' if tavily_key else 'serper'}",
+                "has_developers": "unknown",
                 "careers_url": "",
                 "detected_tech_stack": "",
                 "hiring_signal": "unknown",
-                "source_type": "openstreetmap",
-                "source_url": f"https://www.openstreetmap.org/{el.get('type')}/{el.get('id')}",
-                "source_id": f"osm:{el.get('type')}:{el.get('id')}",
+                "source_type": "tavily_search" if tavily_key else "serper_search",
+                "source_url": url,
+                "source_id": f"search:{dom}",
                 "fetched_at": NOW_ISO,
             })
-    except Exception as e:
-        print(f"[OSM Overpass] Warning: {e}")
-    return results
+
+    return found
+
+
+def load_curated_seed_file():
+    """
+    Loads optional manual/curated Saudi tech ecosystem CSV exported from:
+    Fintech Saudi, Flat6Labs Jeddah, Wadi Jeddah, KAUST TAQADAM, Blossom, CST, Saudi Open Data.
+    Place file at collector/ecosystem_seed.csv with columns matching companies.csv (minimum: name, websites).
+    """
+    seed_path = os.path.join(BASE_DIR, "ecosystem_seed.csv")
+    if not os.path.exists(seed_path):
+        return []
+    rows = []
+    with open(seed_path, "r", encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            name = (r.get("name") or "").strip()
+            if not name:
+                continue
+            rows.append({
+                "class": (r.get("class") or "A").strip(),
+                "name": name,
+                "category": (r.get("category") or "saudi_ecosystem").strip(),
+                "phones": clean_saudi_phone(r.get("phones") or ""),
+                "phone_types": "",
+                "emails": (r.get("emails") or "").strip().lower(),
+                "websites": (r.get("websites") or "").strip(),
+                "district": (r.get("district") or "").strip(),
+                "address": (r.get("address") or "جدة").strip(),
+                "lat": (r.get("lat") or "").strip(),
+                "lng": (r.get("lng") or "").strip(),
+                "confidence": "0.85",
+                "low_confidence": "0",
+                "filter_reason": "saudi_ecosystem_seed",
+                "has_developers": (r.get("has_developers") or "unknown").strip(),
+                "careers_url": (r.get("careers_url") or "").strip(),
+                "detected_tech_stack": "",
+                "hiring_signal": "unknown",
+                "source_type": (r.get("source_type") or "saudi_ecosystem").strip(),
+                "source_url": (r.get("source_url") or "").strip(),
+                "source_id": (r.get("source_id") or f"seed:{normalize_text(name)}").strip(),
+                "fetched_at": NOW_ISO,
+            })
+    return rows
 
 
 def fetch_wikidata_jeddah_tech():
@@ -540,6 +694,16 @@ def main():
     wd = fetch_wikidata_jeddah_tech()
     print(f"[Wikidata] Fetched {len(wd)} Jeddah IT companies")
     new_candidates.extend(wd)
+
+    seed = load_curated_seed_file()
+    if seed:
+        print(f"[Ecosystem Seed] Loaded {len(seed)} curated companies from collector/ecosystem_seed.csv")
+        new_candidates.extend(seed)
+
+    search_hits = fetch_search_api_discovery()
+    if search_hits:
+        print(f"[Search API] Fetched {len(search_hits)} Jeddah candidates")
+        new_candidates.extend(search_hits)
 
     added = 0
     for cand in new_candidates:
