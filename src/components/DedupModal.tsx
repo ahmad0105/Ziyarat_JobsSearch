@@ -15,16 +15,25 @@ interface DedupCompanySummary {
   cr_number?: string | null;
   domain?: string | null;
   website?: string | null;
+  careers_url?: string | null;
+  detected_tech_stack?: string | null;
   primary_phone?: string | null;
   pipeline_status?: string;
+  contacts_count?: number;
+  calls_count?: number;
+  visits_count?: number;
+  interviews_count?: number;
+  richness_score?: number;
 }
 
 interface RawDedupCandidate {
   id?: string;
   reason?: string;
+  reason_label?: string;
   match_reason?: string;
   match_value?: string;
   distance_m?: number;
+  recommended_keep_id?: string;
   company_a?: DedupCompanySummary;
   company_b?: DedupCompanySummary;
   a?: DedupCompanySummary;
@@ -35,6 +44,7 @@ interface NormalizedPair {
   key: string;
   reasonLabel: string;
   matchDetail?: string;
+  recommendedKeepId?: string;
   a: DedupCompanySummary;
   b: DedupCompanySummary;
 }
@@ -53,6 +63,8 @@ function mapReasonLabel(reason: string | undefined): string {
     case 'proximity':
     case 'name':
       return 'اسم وقرب جغرافي';
+    case 'fuzzy_name':
+      return 'تشابه الاسم (بعد إزالة الصفة القانونية)';
     default:
       return reason || 'تشابه بيانات';
   }
@@ -89,12 +101,13 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
           : undefined;
         normalized.push({
           key,
-          reasonLabel: mapReasonLabel(item.reason ?? item.match_reason),
+          reasonLabel: item.reason_label || mapReasonLabel(item.reason ?? item.match_reason),
           matchDetail: detail,
+          recommendedKeepId: item.recommended_keep_id,
           a,
           b,
         });
-        defaults[key] = a.id;
+        defaults[key] = item.recommended_keep_id || a.id;
       }
 
       setPairs(normalized);
@@ -200,7 +213,9 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
           <div className="py-10 text-center space-y-2">
             <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
             <p className="font-bold text-sm">لا توجد شركات مكررة حالياً ✓</p>
-            <p className="text-xs text-stone-500">تم الفحص حسب السجل التجاري، الدومين، رقم الهاتف، والاسم والقرب الجغرافي.</p>
+            <p className="text-xs text-stone-500">
+              تم الفحص حسب السجل التجاري، الدومين، رقم الهاتف، الاسم والقرب الجغرافي، وتشابه الاسم بعد إزالة الصفات القانونية.
+            </p>
           </div>
         ) : (
           <div className="space-y-3">
@@ -251,13 +266,20 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
                                   : 'bg-stone-200 dark:bg-stone-800 text-stone-600 dark:text-stone-400'
                               }`}
                             >
-                              {isKeep ? 'الإبقاء على هذه ✓' : 'سيتم دمجها وحذفها'}
+                              {isKeep ? 'الإبقاء على هذه ✓' : 'تُدمج وتُنقل كل بياناتها'}
                             </span>
-                            {comp.company_class && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
-                                فئة {comp.company_class}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1">
+                              {pair.recommendedKeepId === comp.id && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-medium">
+                                  الأغنى
+                                </span>
+                              )}
+                              {comp.company_class && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
+                                  فئة {comp.company_class}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div className="font-bold text-sm leading-snug">{comp.name_display}</div>
                           <div className="text-[11px] text-stone-500 space-y-0.5">
@@ -265,6 +287,23 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
                             {comp.cr_number && <div dir="ltr" className="text-right">س.ت: {comp.cr_number}</div>}
                             {comp.domain && <div dir="ltr" className="text-right">{comp.domain}</div>}
                             {comp.primary_phone && <div dir="ltr" className="text-right">{comp.primary_phone}</div>}
+                            {comp.careers_url && <div className="text-emerald-700 dark:text-emerald-400">رابط وظائف متاح ✓</div>}
+                            <div className="pt-1 flex flex-wrap gap-1.5 text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
+                                جهات: {comp.contacts_count ?? 0}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
+                                مكالمات: {comp.calls_count ?? 0}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800">
+                                زيارات: {comp.visits_count ?? 0}
+                              </span>
+                              {(comp.interviews_count ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                                  مقابلات: {comp.interviews_count}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </button>
                       );

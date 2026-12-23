@@ -779,14 +779,53 @@ phase3Router.post('/companies/:id/fetch-website', async (c) => {
 // Deduplication — Candidates & Atomic Merge
 // ============================================================================
 
-type DedupReason = 'cr_number' | 'domain' | 'phone' | 'name_proximity';
+type DedupReason = 'cr_number' | 'domain' | 'phone' | 'name_proximity' | 'fuzzy_name';
 
 const REASON_LABELS: Record<DedupReason, string> = {
   cr_number: 'سجل تجاري متطابق',
   domain: 'دومين متطابق',
   phone: 'رقم هاتف متطابق',
   name_proximity: 'اسم وقرب جغرافي (<150م)',
+  fuzzy_name: 'تشابه اسم الشركة (بعد إزالة الصفات القانونية)',
 };
+
+const LEGAL_SUFFIX_RE = /\b(شركه|شركة|مؤسسه|مؤسسة|مجموعة|مجموعه|ذ\s*م\s*م|ذ\.م\.م|المحدودة|المحدوده|القابضة|القابضه|التقنية|لتقنية|للمعلومات|المعلومات|التجارية|llc|ltd|limited|co|company|inc|corp|corporation|est|group|holdings?)\b/gi;
+
+function stripLegalName(norm: string): string {
+  return norm.replace(LEGAL_SUFFIX_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const PIPELINE_RANK: Record<string, number> = {
+  new: 0,
+  called: 1,
+  visit_scheduled: 2,
+  visited: 3,
+  follow_up: 4,
+};
+
+const HIRING_RANK: Record<string, number> = {
+  none: 0,
+  dormant: 1,
+  rejected: 2,
+  interview: 3,
+  tech_test: 4,
+  offer: 5,
+  hired: 6,
+};
+
+function mergeCommaUnique(a: string | null | undefined, b: string | null | undefined): string | null {
+  const seen = new Map<string, string>();
+  for (const src of [a, b]) {
+    if (!src) continue;
+    for (const part of src.split(',')) {
+      const t = part.trim();
+      if (!t) continue;
+      const k = t.toLowerCase();
+      if (!seen.has(k)) seen.set(k, t);
+    }
+  }
+  return seen.size > 0 ? Array.from(seen.values()).join(', ') : null;
+}
 
 interface DedupCompanyRow {
   id: string;
@@ -798,38 +837,73 @@ interface DedupCompanyRow {
   cr_number: string | null;
   domain: string | null;
   website: string | null;
+  careers_url?: string | null;
+  detected_tech_stack?: string | null;
+  hiring_stage?: string | null;
   lat: number | null;
   lng: number | null;
   pipeline_status: string;
   updated_at: string;
   primary_phone?: string | null;
+  contacts_count?: number;
+  calls_count?: number;
+  visits_count?: number;
+  interviews_count?: number;
+  richness_score?: number;
 }
 
 phase3Router.get('/dedup/candidates', async (c) => {
   const db = c.env.DB;
 
-  const [companiesRes, phonesRes] = await db.batch([
+  const [companiesRes, phonesRes, statsRes] = await db.batch([
     db.prepare(
       `SELECT id, name_display, name_normalized, company_class, district, address,
-              cr_number, domain, website, lat, lng, pipeline_status, updated_at
+              cr_number, domain, website, careers_url, detected_tech_stack, hiring_stage,
+              lat, lng, pipeline_status, updated_at
        FROM companies
        ORDER BY updated_at DESC
        LIMIT 2000`
     ),
     db.prepare(
-      `SELECT company_id, value, phone_type FROM company_contacts
-       WHERE contact_type = 'phone'
+      `SELECT company_id, contact_type, value, phone_type FROM company_contacts
        ORDER BY is_primary DESC, created_at ASC`
+    ),
+    db.prepare(
+      `SELECT id,
+        (SELECT COUNT(*) FROM company_contacts cc WHERE cc.company_id = companies.id) as contacts_count,
+        (SELECT COUNT(*) FROM calls cl WHERE cl.company_id = companies.id) as calls_count,
+        (SELECT COUNT(*) FROM visits v WHERE v.company_id = companies.id) as visits_count,
+        (SELECT COUNT(*) FROM interviews iv WHERE iv.company_id = companies.id) as interviews_count
+       FROM companies
+       LIMIT 2000`
     ),
   ]);
 
-  const phoneRows = phonesRes.results as Array<{
+  const countMap = new Map<string, { contacts: number; calls: number; visits: number; interviews: number }>();
+  for (const s of statsRes.results as Array<{
+    id: string;
+    contacts_count: number;
+    calls_count: number;
+    visits_count: number;
+    interviews_count: number;
+  }>) {
+    countMap.set(s.id, {
+      contacts: Number(s.contacts_count ?? 0),
+      calls: Number(s.calls_count ?? 0),
+      visits: Number(s.visits_count ?? 0),
+      interviews: Number(s.interviews_count ?? 0),
+    });
+  }
+
+  const allContacts = phonesRes.results as Array<{
     company_id: string;
+    contact_type: string;
     value: string;
     phone_type: string | null;
   }>;
   const phonesByCompany = new Map<string, Array<{ value: string; phone_type: string | null }>>();
-  for (const row of phoneRows) {
+  for (const row of allContacts) {
+    if (row.contact_type !== 'phone') continue;
     const list = phonesByCompany.get(row.company_id) ?? [];
     list.push({ value: row.value, phone_type: row.phone_type });
     phonesByCompany.set(row.company_id, list);
@@ -838,9 +912,26 @@ phase3Router.get('/dedup/candidates', async (c) => {
   const companies = (companiesRes.results as DedupCompanyRow[]).map((co) => {
     const phs = phonesByCompany.get(co.id) ?? [];
     const mobileFirst = phs.find((p) => p.phone_type === 'mobile') ?? phs[0];
+    const cnt = countMap.get(co.id) ?? { contacts: 0, calls: 0, visits: 0, interviews: 0 };
+    const richness =
+      (co.company_class === 'A' ? 3 : 0) +
+      (co.cr_number ? 3 : 0) +
+      (co.domain ? 2 : 0) +
+      (co.district ? 1 : 0) +
+      (co.careers_url ? 2 : 0) +
+      (co.lat !== null && co.lng !== null ? 2 : 0) +
+      cnt.contacts +
+      cnt.calls * 3 +
+      cnt.visits * 4 +
+      cnt.interviews * 5;
     return {
       ...co,
       primary_phone: mobileFirst?.value ?? null,
+      contacts_count: cnt.contacts,
+      calls_count: cnt.calls,
+      visits_count: cnt.visits,
+      interviews_count: cnt.interviews,
+      richness_score: richness,
     };
   });
   const byId = new Map<string, DedupCompanyRow>();
@@ -852,6 +943,7 @@ phase3Router.get('/dedup/candidates', async (c) => {
     reason_label: string;
     match_value: string;
     distance_m: number | null;
+    recommended_keep_id: string;
     company_a: DedupCompanyRow;
     company_b: DedupCompanyRow;
   }> = [];
@@ -863,15 +955,17 @@ phase3Router.get('/dedup/candidates', async (c) => {
     matchValue: string,
     distanceM: number | null = null
   ) => {
-    if (a.id === b.id || candidates.length >= 50) return;
+    if (a.id === b.id || candidates.length >= 60) return;
     const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
     if (seenPairs.has(key)) return;
     seenPairs.add(key);
+    const keepId = (b.richness_score ?? 0) > (a.richness_score ?? 0) ? b.id : a.id;
     candidates.push({
       reason,
       reason_label: REASON_LABELS[reason],
       match_value: matchValue,
       distance_m: distanceM,
+      recommended_keep_id: keepId,
       company_a: a,
       company_b: b,
     });
@@ -913,7 +1007,8 @@ phase3Router.get('/dedup/candidates', async (c) => {
 
   // 3. Normalized phone
   const byPhone = new Map<string, DedupCompanyRow[]>();
-  for (const row of phonesRes.results as { company_id: string; value: string }[]) {
+  for (const row of allContacts) {
+    if (row.contact_type !== 'phone') continue;
     const co = byId.get(row.company_id);
     if (!co) continue;
     const norm = normalizeSaudiPhone(row.value) ?? row.value.trim();
@@ -960,6 +1055,30 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
+  // 5. Core name after stripping legal suffixes (when same district or no coords on one side)
+  const byCoreName = new Map<string, DedupCompanyRow[]>();
+  for (const co of companies) {
+    const core = stripLegalName(co.name_normalized || '');
+    if (core.length < 4) continue;
+    const list = byCoreName.get(core) ?? [];
+    list.push(co);
+    byCoreName.set(core, list);
+  }
+  for (const [core, group] of byCoreName.entries()) {
+    if (group.length < 2) continue;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        const sameDistrict = Boolean(a.district && b.district && a.district === b.district);
+        const missingCoords = a.lat === null || b.lat === null;
+        if (sameDistrict || missingCoords) {
+          addPair(a, b, 'fuzzy_name', core);
+        }
+      }
+    }
+  }
+
   return c.json({ candidates, total: candidates.length });
 });
 
@@ -976,9 +1095,10 @@ phase3Router.post('/dedup/merge', async (c) => {
   }
 
   const db = c.env.DB;
-  const [keepRes, mergeRes, mergeContactsRes] = await db.batch([
+  const [keepRes, mergeRes, keepContactsRes, mergeContactsRes] = await db.batch([
     db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(keepId),
     db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(mergeId),
+    db.prepare(`SELECT * FROM company_contacts WHERE company_id = ?`).bind(keepId),
     db.prepare(`SELECT * FROM company_contacts WHERE company_id = ?`).bind(mergeId),
   ]);
 
@@ -990,60 +1110,168 @@ phase3Router.post('/dedup/merge', async (c) => {
 
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
+  let contactsCopied = 0;
+  let contactsEnriched = 0;
 
-  // 1. Copy contacts from merge_id into keep_id with INSERT OR IGNORE
-  for (const ct of mergeContactsRes.results as CompanyContact[]) {
+  // 1. Smart contact merge (no lost owner_name, owner_role, whatsapp_consent, linkedin_url!)
+  const keepContactsByKey = new Map<string, CompanyContact>();
+  for (const kc of keepContactsRes.results as CompanyContact[]) {
+    keepContactsByKey.set(`${kc.contact_type}:${kc.value.toLowerCase()}`, kc);
+  }
+
+  const contactIdRemap = new Map<string, string>();
+  for (const mc of mergeContactsRes.results as CompanyContact[]) {
+    const key = `${mc.contact_type}:${mc.value.toLowerCase()}`;
+    const existing = keepContactsByKey.get(key);
+    if (existing) {
+      contactIdRemap.set(mc.id, existing.id);
+      const needsEnrich =
+        (!existing.owner_name && mc.owner_name) ||
+        (!existing.owner_role && mc.owner_role) ||
+        (!existing.linkedin_url && mc.linkedin_url) ||
+        (existing.whatsapp_consent !== 1 && mc.whatsapp_consent === 1);
+      if (needsEnrich) {
+        contactsEnriched++;
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE company_contacts SET
+                owner_name = COALESCE(NULLIF(owner_name, ''), ?),
+                owner_role = COALESCE(NULLIF(owner_role, ''), ?),
+                linkedin_url = COALESCE(NULLIF(linkedin_url, ''), ?),
+                whatsapp_consent = CASE WHEN whatsapp_consent = 1 OR ? = 1 THEN 1 ELSE 0 END,
+                whatsapp_consent_at = COALESCE(whatsapp_consent_at, ?),
+                last_verified = COALESCE(last_verified, ?),
+                updated_at = ?
+               WHERE id = ?`
+            )
+            .bind(
+              mc.owner_name,
+              mc.owner_role,
+              mc.linkedin_url ?? null,
+              mc.whatsapp_consent,
+              mc.whatsapp_consent_at,
+              mc.last_verified,
+              now,
+              existing.id
+            )
+        );
+      }
+    } else {
+      const newContactId = crypto.randomUUID();
+      contactIdRemap.set(mc.id, newContactId);
+      contactsCopied++;
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO company_contacts (
+              id, company_id, contact_type, value, phone_type, owner_name, owner_role,
+              linkedin_url, is_primary, whatsapp_consent, whatsapp_consent_at,
+              source_type, source_url, fetched_at, last_verified, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            newContactId,
+            keepId,
+            mc.contact_type,
+            mc.value,
+            mc.phone_type,
+            mc.owner_name,
+            mc.owner_role,
+            mc.linkedin_url ?? null,
+            mc.whatsapp_consent,
+            mc.whatsapp_consent_at,
+            mc.source_type,
+            mc.source_url,
+            mc.fetched_at,
+            mc.last_verified,
+            mc.created_at,
+            now
+          )
+      );
+    }
+  }
+
+  // 2. Remap contact_id references before deleting merge company so nothing becomes NULL
+  for (const [oldCid, newCid] of contactIdRemap.entries()) {
     stmts.push(
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO company_contacts (
-            id, company_id, contact_type, value, phone_type, owner_name, owner_role,
-            is_primary, whatsapp_consent, whatsapp_consent_at,
-            source_type, source_url, fetched_at, last_verified, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          keepId,
-          ct.contact_type,
-          ct.value,
-          ct.phone_type,
-          ct.owner_name,
-          ct.owner_role,
-          ct.whatsapp_consent,
-          ct.whatsapp_consent_at,
-          ct.source_type,
-          ct.source_url,
-          ct.fetched_at,
-          ct.last_verified,
-          ct.created_at,
-          now
-        )
+      db.prepare(`UPDATE calls SET contact_id = ? WHERE contact_id = ?`).bind(newCid, oldCid),
+      db.prepare(`UPDATE visits SET contact_id = ? WHERE contact_id = ?`).bind(newCid, oldCid),
+      db.prepare(`UPDATE messages SET contact_id = ? WHERE contact_id = ?`).bind(newCid, oldCid)
     );
   }
 
-  // 2. Reassign calls, visits, messages to keep_id
+  // 3. Reassign ALL activity tables (including interviews!) to keep_id
   stmts.push(
     db.prepare(`UPDATE calls SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
     db.prepare(`UPDATE visits SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
-    db.prepare(`UPDATE messages SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId)
+    db.prepare(`UPDATE messages SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
+    db.prepare(`UPDATE interviews SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId)
   );
 
-  // 3. Fill empty fields on keep_id from merge_id
+  // 4. Smart field merge — keep the richest/highest-rank value for every column
   const mergedNotes =
-    keep.notes && merge.notes
+    keep.notes && merge.notes && keep.notes.trim() !== merge.notes.trim()
       ? `${keep.notes}\n---\n${merge.notes}`
       : keep.notes || merge.notes || null;
 
+  const nextClass =
+    keep.company_class === 'A' || merge.company_class === 'A'
+      ? 'A'
+      : keep.company_class === 'B' || merge.company_class === 'B'
+        ? 'B'
+        : keep.company_class;
+
+  const nextPipeline =
+    (PIPELINE_RANK[merge.pipeline_status] ?? 0) > (PIPELINE_RANK[keep.pipeline_status] ?? 0)
+      ? merge.pipeline_status
+      : keep.pipeline_status;
+
+  const keepHiring = keep.hiring_stage ?? 'none';
+  const mergeHiring = merge.hiring_stage ?? 'none';
+  const nextHiring =
+    (HIRING_RANK[mergeHiring] ?? 0) > (HIRING_RANK[keepHiring] ?? 0) ? mergeHiring : keepHiring;
+
   const nextHasDev =
-    keep.has_developers === 'unknown' && merge.has_developers !== 'unknown'
-      ? merge.has_developers
-      : keep.has_developers;
+    keep.has_developers === 'yes' || merge.has_developers === 'yes'
+      ? 'yes'
+      : keep.has_developers === 'unknown'
+        ? merge.has_developers
+        : keep.has_developers;
+
+  const nextHiringSignal =
+    keep.hiring_signal === 'active' || merge.hiring_signal === 'active'
+      ? 'active'
+      : keep.hiring_signal && keep.hiring_signal !== 'unknown'
+        ? keep.hiring_signal
+        : merge.hiring_signal ?? 'unknown';
+
+  const nextAccessType =
+    keep.access_type && keep.access_type !== 'unknown'
+      ? keep.access_type
+      : merge.access_type ?? 'unknown';
+
+  const nextTechStack = mergeCommaUnique(keep.detected_tech_stack, merge.detected_tech_stack);
+  const nextReferredBy = mergeCommaUnique(keep.referred_by, merge.referred_by);
 
   const nextLat = keep.lat ?? merge.lat;
   const nextLng = keep.lng ?? merge.lng;
   const nextCoordsSource = keep.lat !== null ? keep.coords_source : merge.coords_source;
   const nextCoordsExpires = keep.lat !== null ? keep.coords_expires_at : merge.coords_expires_at;
+
+  const nextLastContact =
+    keep.last_contact_at && merge.last_contact_at
+      ? keep.last_contact_at > merge.last_contact_at
+        ? keep.last_contact_at
+        : merge.last_contact_at
+      : keep.last_contact_at || merge.last_contact_at || null;
+
+  const nextFollowUp =
+    keep.next_follow_up_at && merge.next_follow_up_at
+      ? keep.next_follow_up_at < merge.next_follow_up_at
+        ? keep.next_follow_up_at
+        : merge.next_follow_up_at
+      : keep.next_follow_up_at || merge.next_follow_up_at || null;
 
   stmts.push(
     db
@@ -1051,6 +1279,17 @@ phase3Router.post('/dedup/merge', async (c) => {
         `UPDATE companies SET
           name_ar = COALESCE(NULLIF(name_ar, ''), ?),
           name_en = COALESCE(NULLIF(name_en, ''), ?),
+          company_class = ?,
+          pipeline_status = ?,
+          hiring_stage = ?,
+          access_type = ?,
+          work_hours = COALESCE(NULLIF(work_hours, ''), ?),
+          careers_url = COALESCE(NULLIF(careers_url, ''), ?),
+          application_url = COALESCE(NULLIF(application_url, ''), ?),
+          referred_by = ?,
+          detected_tech_stack = ?,
+          hiring_signal = ?,
+          hub_building = COALESCE(NULLIF(hub_building, ''), ?),
           category = COALESCE(NULLIF(category, ''), ?),
           specialty = COALESCE(NULLIF(specialty, ''), ?),
           cr_number = COALESCE(NULLIF(cr_number, ''), ?),
@@ -1064,15 +1303,27 @@ phase3Router.post('/dedup/merge', async (c) => {
           domain = COALESCE(NULLIF(domain, ''), ?),
           place_id = COALESCE(NULLIF(place_id, ''), ?),
           has_developers = ?,
+          do_not_contact = CASE WHEN do_not_contact = 1 OR ? = 1 THEN 1 ELSE 0 END,
           notes = ?,
-          last_contact_at = COALESCE(last_contact_at, ?),
-          next_follow_up_at = COALESCE(next_follow_up_at, ?),
+          last_contact_at = ?,
+          next_follow_up_at = ?,
           updated_at = ?
          WHERE id = ?`
       )
       .bind(
         merge.name_ar,
         merge.name_en,
+        nextClass,
+        nextPipeline,
+        nextHiring,
+        nextAccessType,
+        merge.work_hours ?? null,
+        merge.careers_url ?? null,
+        merge.application_url ?? null,
+        nextReferredBy,
+        nextTechStack,
+        nextHiringSignal,
+        merge.hub_building ?? null,
         merge.category,
         merge.specialty,
         merge.cr_number,
@@ -1086,18 +1337,21 @@ phase3Router.post('/dedup/merge', async (c) => {
         merge.domain,
         merge.place_id,
         nextHasDev,
+        merge.do_not_contact ? 1 : 0,
         mergedNotes,
-        merge.last_contact_at,
-        merge.next_follow_up_at,
+        nextLastContact,
+        nextFollowUp,
         now,
         keepId
       )
   );
 
-  // 4. Delete merge_id (cascades remaining duplicate contacts on merge_id)
+  // 5. Delete merge_id (cascades only leftover empty duplicate contacts)
   stmts.push(db.prepare(`DELETE FROM companies WHERE id = ?`).bind(mergeId));
 
-  await db.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
+  }
 
   const updatedKeep = await db
     .prepare(`SELECT * FROM companies WHERE id = ?`)
@@ -1108,6 +1362,8 @@ phase3Router.post('/dedup/merge', async (c) => {
     ok: true,
     keep_id: keepId,
     merged_id: mergeId,
+    contacts_copied: contactsCopied,
+    contacts_enriched: contactsEnriched,
     company: updatedKeep,
   });
 });
