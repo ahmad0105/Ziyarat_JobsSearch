@@ -115,6 +115,7 @@ export interface MapPin {
   hub_building: string | null;
   category: string | null;
   specialty: string | null;
+  detected_tech_stack?: string | null;
   has_developers: HasDevelopers;
   hiring_signal: HiringSignal;
   lat: number;

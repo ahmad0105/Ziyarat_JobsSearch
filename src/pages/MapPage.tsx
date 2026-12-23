@@ -11,6 +11,7 @@ import {
   Phone,
   RefreshCw,
   Route,
+  Search,
   Square,
   X,
 } from 'lucide-react';
@@ -24,6 +25,8 @@ import {
   PHONE_TYPE_LABELS,
   PIPELINE_LABELS,
   haversineKm,
+  normalizeSaudiPhone,
+  normalizeText,
 } from '../../shared/utils';
 
 interface MapPageProps {
@@ -171,6 +174,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   const [error, setError] = useState<string | null>(null);
 
   // Filters
+  const [mapQuery, setMapQuery] = useState('');
   const [clsFilter, setClsFilter] = useState<'active' | 'A' | 'B'>('active');
   const [statusFilter, setStatusFilter] = useState<'' | PipelineStatus>('');
   const [districtFilter, setDistrictFilter] = useState('');
@@ -231,14 +235,29 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   }, [initialStartTour, loading, companies, onConsumedStartTour]);
 
   const filtered = useMemo(() => {
+    const qRaw = mapQuery.trim().toLowerCase();
+    const qNorm = normalizeText(mapQuery);
+    const qPhone = qRaw ? normalizeSaudiPhone(qRaw) : null;
     return companies.filter((c) => {
       if (clsFilter === 'A' && c.company_class !== 'A') return false;
       if (clsFilter === 'B' && c.company_class !== 'B') return false;
       if (statusFilter && c.pipeline_status !== statusFilter) return false;
       if (districtFilter && c.district !== districtFilter) return false;
+      if (qRaw) {
+        const hayNorm = normalizeText(
+          `${c.name_display} ${c.district ?? ''} ${c.address ?? ''} ${c.hub_building ?? ''} ${c.category ?? ''} ${c.specialty ?? ''}`
+        );
+        const techHit = (c.detected_tech_stack ?? '').toLowerCase().includes(qRaw);
+        const emailHit = (c.primary_email ?? '').toLowerCase().includes(qRaw);
+        const phoneHit =
+          (c.primary_phone ?? '').toLowerCase().includes(qRaw) ||
+          Boolean(qPhone && (c.primary_phone ?? '').includes(qPhone));
+        const nameHit = Boolean(qNorm && hayNorm.includes(qNorm));
+        if (!nameHit && !techHit && !emailHit && !phoneHit) return false;
+      }
       return true;
     });
-  }, [companies, clsFilter, statusFilter, districtFilter]);
+  }, [companies, mapQuery, clsFilter, statusFilter, districtFilter]);
 
   const gapFillerPicks = useMemo(() => {
     if (!radarKm) return [];
@@ -661,6 +680,18 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
           })()}
         </section>
       )}
+
+      {/* Search Box */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="search"
+          value={mapQuery}
+          onChange={(e) => setMapQuery(e.target.value)}
+          placeholder="ابحث داخل الخريطة (اسم، حي، تقنية، هاتف، برج)..."
+          className="w-full touch-target pr-10 pl-4 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+        />
+      </div>
 
       {/* Filter Strip: Class (A / B / الكل) + Pipeline Status */}
       <div className="flex flex-wrap items-center gap-2">

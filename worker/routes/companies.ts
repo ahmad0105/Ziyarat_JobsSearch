@@ -53,6 +53,7 @@ companiesRouter.get('/map-pins', async (c) => {
         COALESCE(c.hiring_stage, 'none') as hiring_stage,
         COALESCE(c.access_type, 'unknown') as access_type,
         c.district, c.address, c.hub_building, c.category, c.specialty,
+        c.detected_tech_stack,
         c.has_developers, COALESCE(c.hiring_signal, 'unknown') as hiring_signal,
         c.lat, c.lng, c.next_follow_up_at, c.last_contact_at,
         (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
@@ -172,8 +173,21 @@ companiesRouter.get('/', async (c) => {
     const norm = normalizeText(q);
     const like = `%${norm}%`;
     const rawLike = `%${q}%`;
-    where.push(`(c.name_normalized LIKE ? OR c.district LIKE ? OR c.category LIKE ? OR c.specialty LIKE ? OR c.cr_number LIKE ? OR c.address LIKE ?)`);
-    params.push(like, rawLike, rawLike, rawLike, rawLike, rawLike);
+    const phoneNorm = normalizeSaudiPhone(q);
+    const phoneLike = phoneNorm ? `%${phoneNorm}%` : rawLike;
+    where.push(
+      `(c.name_normalized LIKE ? OR c.district LIKE ? OR c.category LIKE ? OR c.specialty LIKE ? ` +
+      `OR c.cr_number LIKE ? OR c.address LIKE ? OR c.domain LIKE ? OR c.website LIKE ? ` +
+      `OR c.detected_tech_stack LIKE ? OR c.notes LIKE ? OR c.hub_building LIKE ? OR c.referred_by LIKE ? ` +
+      `OR EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id ` +
+      `AND (cc.value LIKE ? OR cc.value LIKE ? OR cc.owner_name LIKE ? OR cc.owner_role LIKE ?)))`
+    );
+    params.push(
+      like, rawLike, rawLike, rawLike,
+      rawLike, rawLike, rawLike, rawLike,
+      rawLike, rawLike, rawLike, rawLike,
+      rawLike, phoneLike, rawLike, rawLike
+    );
   }
 
   if (specialty) {

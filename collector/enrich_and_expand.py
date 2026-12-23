@@ -15,6 +15,7 @@ Runs locally on Mac M2 Pro ($0 cost, ToS-compliant, robots.txt-checked).
 4. Deduplicates and writes collector/companies.csv (compatible with Ziyarat CSV import).
 """
 
+import argparse
 import concurrent.futures
 import csv
 import datetime as dt
@@ -31,6 +32,7 @@ import urllib.robotparser
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INPUT_CSV = os.path.join(BASE_DIR, "companies.csv")
 OUTPUT_CSV = os.path.join(BASE_DIR, "companies.csv")
+SEARCH_HISTORY_PATH = os.path.join(BASE_DIR, "search_history.json")
 
 NOW_ISO = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 USER_AGENT = "ZiyaratLocalCollector/1.0 (+https://github.com/ahmad0105/Ziyarat_JobsSearch)"
@@ -378,11 +380,53 @@ def fetch_osm_jeddah_tech():
     return results
 
 
-def fetch_search_api_discovery():
+DEFAULT_SEARCH_QUERIES = [
+    # Core Jeddah software / dev queries
+    '"شركة برمجة" "جدة" site:.sa',
+    '"تطوير تطبيقات" "جدة" site:.sa',
+    '"software company" "Jeddah" careers',
+    '"tech startup" "Jeddah" site:.sa',
+    '"SaaS" OR "ERP" "Jeddah" "Saudi Arabia"',
+    # By key Jeddah tech districts
+    '"شركة برمجة" "الروضة" "جدة"',
+    '"شركة تقنية" "الحمراء" "جدة"',
+    '"software" "Al Rawdah" OR "Al Hamra" "Jeddah"',
+    '"شركة تقنية" "الشاطئ" OR "النهضة" "جدة"',
+    '"شركة برمجيات" "السلامة" OR "الخالدية" "جدة"',
+    '"شركة تقنية معلومات" "إعمار سكوير" OR "طريق الملك" "جدة"',
+    # By tech stack / specialty
+    '"Flutter" OR "React Native" "Jeddah" company',
+    '"React" OR "Next.js" "Jeddah" software',
+    '"Laravel" OR "Django" "Jeddah" company',
+    '".NET" OR "Java" "Jeddah" software company',
+    '"Odoo" partner "Jeddah"',
+    '"FinTech" startup "Jeddah" site:.sa',
+    '"AI" OR "data analytics" company "Jeddah" site:.sa',
+    '"cybersecurity" company "Jeddah" site:.sa',
+]
+
+
+def load_search_history():
+    if not os.path.exists(SEARCH_HISTORY_PATH):
+        return set()
+    try:
+        with open(SEARCH_HISTORY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return set(data if isinstance(data, list) else data.get("queries", []))
+    except Exception:
+        return set()
+
+
+def save_search_history(history: set):
+    with open(SEARCH_HISTORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(sorted(history), f, ensure_ascii=False, indent=2)
+
+
+def fetch_search_api_discovery(custom_query: str = "", batch_size: int = 8, reset_cache: bool = False):
     """
     Optional legal free-tier web search discovery using Tavily (1,000/mo free) or Serper (2,500 one-time free).
-    Set TAVILY_API_KEY or SERPER_API_KEY in your shell before running.
-    Zero scraping of Google Maps or LinkedIn — skips social/directory domains.
+    Remembers executed queries in collector/search_history.json so credits are never wasted.
+    Zero scraping of Google Maps or LinkedIn — skips social/gov/edu/news/job-board domains.
     """
     tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
     serper_key = os.environ.get("SERPER_API_KEY", "").strip()
@@ -390,15 +434,18 @@ def fetch_search_api_discovery():
         print("[Search API] Skipped (set TAVILY_API_KEY or SERPER_API_KEY to enable)")
         return []
 
+    history = set() if reset_cache else load_search_history()
+    if custom_query.strip():
+        queries = [custom_query.strip()]
+    else:
+        unseen = [q for q in DEFAULT_SEARCH_QUERIES if q not in history]
+        queries = unseen[: max(1, batch_size)]
+        if not queries:
+            print(f"[Search API] All {len(DEFAULT_SEARCH_QUERIES)} built-in queries already run (use --query '...' or --reset-search-cache).")
+            return []
+        print(f"[Search API] Running {len(queries)} new queries ({len(unseen) - len(queries)} remaining for future runs)")
+
     skip_domains = NOISE_DOMAINS
-    queries = [
-        '"شركة برمجة" "جدة" site:.sa',
-        '"تطوير تطبيقات" "جدة" site:.sa',
-        '"software company" "Jeddah" careers',
-        '"tech startup" "Jeddah" site:.sa',
-        '"شركة تقنية معلومات" "الروضة" OR "الحمراء" "جدة"',
-        '"SaaS" OR "ERP" "Jeddah" "Saudi Arabia"',
-    ]
 
     found = []
     seen_dom = set()
@@ -431,6 +478,9 @@ def fetch_search_api_discovery():
         except Exception as e:
             print(f"[Search API] Query failed ({q}): {e}")
             continue
+
+        if not custom_query.strip():
+            history.add(q)
 
         for title, url, snippet in hits:
             dom = extract_domain(url)
@@ -472,6 +522,8 @@ def fetch_search_api_discovery():
                 "fetched_at": NOW_ISO,
             })
 
+    if not custom_query.strip():
+        save_search_history(history)
     return found
 
 
@@ -622,6 +674,12 @@ def enrich_website(row: dict) -> dict:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Clean, enrich, and legally expand Jeddah tech companies CSV")
+    parser.add_argument("--query", default="", help="Run a single custom search query via Tavily/Serper")
+    parser.add_argument("--batch", type=int, default=8, help="Max new built-in search queries per run (default: 8)")
+    parser.add_argument("--reset-search-cache", action="store_true", help="Clear saved search_history.json")
+    args = parser.parse_args()
+
     if not os.path.exists(INPUT_CSV):
         print(f"Missing {INPUT_CSV}")
         return
@@ -714,7 +772,11 @@ def main():
         print(f"[Ecosystem Seed] Loaded {len(seed)} curated companies from collector/ecosystem_seed.csv")
         new_candidates.extend(seed)
 
-    search_hits = fetch_search_api_discovery()
+    search_hits = fetch_search_api_discovery(
+        custom_query=args.query,
+        batch_size=args.batch,
+        reset_cache=args.reset_search_cache,
+    )
     if search_hits:
         print(f"[Search API] Fetched {len(search_hits)} Jeddah candidates")
         new_candidates.extend(search_hits)

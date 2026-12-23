@@ -411,7 +411,7 @@ export function CompaniesPage({
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="بحث سريع بالعربي أو الإنجليزي (اسم، حي، نشاط، سجل تجاري)..."
+            placeholder="بحث شامل: اسم، حي، رقم، إيميل، تقنية (React/Laravel)، دومين، شخص، برج، ملاحظات..."
             className="w-full touch-target pr-10 pl-4 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
           />
         </div>
