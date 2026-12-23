@@ -127,7 +127,24 @@ SWE_KEYWORD_RE = re.compile(
     r"software engineer|full[\s-]?stack|backend|frontend|mobile developer|flutter|devops|مطور برمجيات|مهندس برمجيات|تطوير البرمجيات",
     re.I,
 )
-EXCLUDE_OSM_RE = re.compile(r"repair|صيانة جوال|مقهى|cafe|cyber|cctv|كاميرات|مطبعة|قرطاسية", re.I)
+EXCLUDE_OSM_RE = re.compile(
+    r"repair|صيانة جوال|مقهى|cafe|cyber|cctv|كاميرات|مطبعة|قرطاسية|virgin megastore|مكتب الوزير|نقل عفش|نقل العفش|فندق|hotel|swissotel",
+    re.I,
+)
+NOISE_DOMAIN_SUFFIXES = (".gov.sa", ".edu.sa", ".gov", ".edu")
+NOISE_DOMAINS = {
+    "linkedin.com", "facebook.com", "instagram.com", "twitter.com", "x.com",
+    "youtube.com", "tiktok.com", "google.com", "wikipedia.org", "clutch.co",
+    "goodfirms.co", "glassdoor.com", "indeed.com", "bayt.com", "naukrigulf.com",
+    "tanqeeb.com", "haraj.com.sa", "saudiyellowpages.com", "yellowpages.com.sa",
+    "findglocal.com", "tavily.com", "sabbar.com", "careers.sa", "layboard.es",
+    "revenuebase.ai", "saudigazette.com.sa", "uaeappdevelopers.com",
+    "omni-academy.com", "rapidgazalmarketing.com", "careers.salesforce.com",
+}
+NOISE_TEXT_RE = re.compile(
+    r"نقل عفش|نقل العفش|swissotel|virgin megastore|مكتب الوزير|saudi press agency|ورشة عمل|accelerator program launched|top \d+ |best erp|software developer jobs|it & software jobs|trabajar como",
+    re.I,
+)
 
 
 def normalize_text(s: str) -> str:
@@ -373,12 +390,7 @@ def fetch_search_api_discovery():
         print("[Search API] Skipped (set TAVILY_API_KEY or SERPER_API_KEY to enable)")
         return []
 
-    skip_domains = {
-        "linkedin.com", "facebook.com", "instagram.com", "twitter.com", "x.com",
-        "youtube.com", "tiktok.com", "google.com", "wikipedia.org", "clutch.co",
-        "goodfirms.co", "glassdoor.com", "indeed.com", "bayt.com", "naukrigulf.com",
-        "tanqeeb.com", "haraj.com.sa", "saudiyellowpages.com", "yellowpages.com.sa",
-    }
+    skip_domains = NOISE_DOMAINS
     queries = [
         '"شركة برمجة" "جدة" site:.sa',
         '"تطوير تطبيقات" "جدة" site:.sa',
@@ -422,10 +434,12 @@ def fetch_search_api_discovery():
 
         for title, url, snippet in hits:
             dom = extract_domain(url)
-            if not dom or dom in seen_dom or any(sd in dom for sd in skip_domains):
+            if not dom or dom in seen_dom or dom.endswith(NOISE_DOMAIN_SUFFIXES) or any(sd in dom for sd in skip_domains):
                 continue
             # Require Jeddah context in snippet/title/domain to reduce Riyadh noise
             blob = f"{title} {snippet} {url}".lower()
+            if NOISE_TEXT_RE.search(blob):
+                continue
             if not ("jeddah" in blob or "جدة" in blob or "جده" in blob):
                 continue
             seen_dom.add(dom)
