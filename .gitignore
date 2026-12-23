@@ -23,6 +23,9 @@ collector/companies.csv
 collector/*.csv
 collector/*.geojson
 collector/*.state
+collector/*.json
+collector/.env
+!collector/env.example
 backup-*.sql
 
 # OS / Editor
