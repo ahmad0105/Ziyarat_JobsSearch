@@ -38,6 +38,7 @@ import type {
   CompanyClass,
   CompanyContact,
   CvVersion,
+  CvViewRecord,
   HasDevelopers,
   HiringSignal,
   HiringStage,
@@ -78,6 +79,7 @@ interface DetailData {
   visits: VisitRecord[];
   messages: MessageLog[];
   interviews?: InterviewRecord[];
+  cv_views?: CvViewRecord[];
 }
 
 interface CompanyDetailPageProps {
@@ -205,7 +207,9 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     const tpl = templates.find((t) => t.id === outTemplateId);
     if (!tpl) return;
     const cv = cvs.find((x) => x.id === outCvId && x.is_revoked === 0);
-    const cvLink = cv ? `${window.location.origin}/cv/${cv.share_token}` : '';
+    const cvLink = cv
+      ? `${window.location.origin}/cv/${cv.share_token}?c=${encodeURIComponent(companyId)}`
+      : '';
     const vars = {
       contact_name: outContactName,
       company_name: data.company.name_display,
@@ -724,6 +728,18 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                 <span>{company.detected_tech_stack}</span>
               </div>
             )}
+            {(() => {
+              const humanViews = (data.cv_views ?? []).filter((v) => v.is_bot === 0);
+              if (humanViews.length === 0) return null;
+              return (
+                <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">
+                    👀 هذه الشركة فتحت سيرتك الذاتية {humanViews.length} مرة
+                  </span>
+                  <span>آخر فتح: {formatRiyadhDateTime(humanViews[0].viewed_at)}</span>
+                </div>
+              );
+            })()}
           </section>
 
           {/* Phase 3 Verification & Website Tools */}

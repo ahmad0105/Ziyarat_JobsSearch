@@ -21,13 +21,34 @@ function generateShareToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// --- CVs (Upload PDF up to 1.5MB to D1, multiple versions, default, revocable token) ---
+// --- CVs (Upload PDF up to 1.5MB to D1, multiple versions, default, revocable token, view stats) ---
 assetsRouter.get('/cvs', async (c) => {
   const res = await c.env.DB.prepare(
-    `SELECT id, label, filename, mime_type, size_bytes, share_token, is_default, is_revoked, created_at
-     FROM cvs ORDER BY is_default DESC, created_at DESC`
+    `SELECT c.id, c.label, c.filename, c.mime_type, c.size_bytes, c.share_token,
+            c.is_default, c.is_revoked, c.created_at,
+            (SELECT COUNT(*) FROM cv_views v WHERE v.cv_id = c.id AND v.is_bot = 0) as human_views,
+            (SELECT COUNT(*) FROM cv_views v WHERE v.cv_id = c.id AND v.is_bot = 1) as bot_views,
+            (SELECT MAX(v.viewed_at) FROM cv_views v WHERE v.cv_id = c.id AND v.is_bot = 0) as last_viewed_at
+     FROM cvs c
+     ORDER BY c.is_default DESC, c.created_at DESC`
   ).all<CvVersion>();
   return c.json({ cvs: res.results });
+});
+
+assetsRouter.get('/cvs/:id/views', async (c) => {
+  const id = c.req.param('id');
+  const res = await c.env.DB.prepare(
+    `SELECT v.id, v.cv_id, v.company_id, co.name_display as company_name,
+            v.viewed_at, v.user_agent, v.is_bot
+     FROM cv_views v
+     LEFT JOIN companies co ON co.id = v.company_id
+     WHERE v.cv_id = ?
+     ORDER BY v.viewed_at DESC
+     LIMIT 100`
+  )
+    .bind(id)
+    .all();
+  return c.json({ views: res.results });
 });
 
 assetsRouter.post('/cvs', async (c) => {

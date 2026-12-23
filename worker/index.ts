@@ -22,6 +22,9 @@ app.get('/api/health', (c) => {
   return c.json({ ok: true, service: 'ziyarat', time: new Date().toISOString() });
 });
 
+const BOT_UA_RE =
+  /whatsapp|facebookexternalhit|facebot|slackbot|linkedinbot|twitterbot|telegrambot|discordbot|googlebot|bingbot|applebot|bot\b|crawler|spider|preview|curl|wget|python-requests|headless|scanner|barracuda|proofpoint|mimecast|microsoft office|outlook/i;
+
 // Public revocable CV PDF endpoint (the ONLY path excluded from Cloudflare Access)
 app.get('/cv/:token', async (c) => {
   const token = c.req.param('token');
@@ -29,13 +32,39 @@ app.get('/cv/:token', async (c) => {
     return c.text('Not Found', 404);
   }
   const row = await c.env.DB.prepare(
-    `SELECT filename, mime_type, pdf_blob, is_revoked FROM cvs WHERE share_token = ?`
+    `SELECT id, filename, mime_type, pdf_blob, is_revoked FROM cvs WHERE share_token = ?`
   )
     .bind(token)
-    .first<{ filename: string; mime_type: string; pdf_blob: ArrayBuffer | number[]; is_revoked: number }>();
+    .first<{ id: string; filename: string; mime_type: string; pdf_blob: ArrayBuffer | number[]; is_revoked: number }>();
 
   if (!row || row.is_revoked) {
     return c.text('CV link not found or revoked', 404);
+  }
+
+  // Record view (with bot/preview detection & safe company_id lookup)
+  const rawCompanyId = c.req.query('c')?.trim() || null;
+  const ua = (c.req.header('user-agent') || '').slice(0, 240);
+  const isBot = !ua || BOT_UA_RE.test(ua) || c.req.method === 'HEAD' ? 1 : 0;
+  const viewId = crypto.randomUUID();
+  const viewedAt = new Date().toISOString();
+
+  const recordView = async () => {
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO cv_views (id, cv_id, company_id, viewed_at, user_agent, is_bot)
+         VALUES (?, ?, (SELECT id FROM companies WHERE id = ?), ?, ?, ?)`
+      )
+        .bind(viewId, row.id, rawCompanyId, viewedAt, ua || null, isBot)
+        .run();
+    } catch {
+      // Never block CV delivery if analytics insert fails
+    }
+  };
+
+  if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+    c.executionCtx.waitUntil(recordView());
+  } else {
+    await recordView();
   }
 
   const bytes = row.pdf_blob instanceof ArrayBuffer ? new Uint8Array(row.pdf_blob) : new Uint8Array(row.pdf_blob);
@@ -46,7 +75,7 @@ app.get('/cv/:token', async (c) => {
     headers: {
       'Content-Type': row.mime_type || 'application/pdf',
       'Content-Disposition': `inline; filename="${encodeURIComponent(safeFilename)}"`,
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': 'private, no-cache',
       'X-Robots-Tag': 'noindex, nofollow',
     },
   });

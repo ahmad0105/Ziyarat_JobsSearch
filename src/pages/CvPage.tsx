@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Copy, ExternalLink, FileText, RefreshCw, Share2, ShieldOff, Star, Trash2, Upload } from 'lucide-react';
+import { Bot, Copy, ExternalLink, Eye, FileText, RefreshCw, Share2, ShieldOff, Star, Trash2, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { CvVersion } from '../../shared/types';
+import type { CvVersion, CvViewRecord } from '../../shared/types';
 import { formatRiyadhDateTime } from '../../shared/utils';
 
 export function CvPage() {
@@ -11,6 +11,9 @@ export function CvPage() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [openViewsId, setOpenViewsId] = useState<string | null>(null);
+  const [viewsByCv, setViewsByCv] = useState<Record<string, CvViewRecord[]>>({});
+  const [viewsLoadingId, setViewsLoadingId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -89,6 +92,23 @@ export function CvPage() {
     await load();
   };
 
+  const toggleViews = async (id: string) => {
+    if (openViewsId === id) {
+      setOpenViewsId(null);
+      return;
+    }
+    setOpenViewsId(id);
+    setViewsLoadingId(id);
+    try {
+      const res = await apiFetch<{ views: CvViewRecord[] }>(`/api/cvs/${id}/views`);
+      setViewsByCv((prev) => ({ ...prev, [id]: res.views }));
+    } catch {
+      setViewsByCv((prev) => ({ ...prev, [id]: [] }));
+    } finally {
+      setViewsLoadingId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div>
@@ -162,6 +182,23 @@ export function CvPage() {
                     <div className="text-xs text-stone-500 mt-0.5">
                       {cv.filename} · {(cv.size_bytes / 1024).toFixed(0)} KB · {formatRiyadhDateTime(cv.created_at)}
                     </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-medium inline-flex items-center gap-1">
+                        <Eye className="w-3 h-3" />
+                        <span>مشاهدات بشرية: {cv.human_views ?? 0}</span>
+                      </span>
+                      {(cv.bot_views ?? 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400 inline-flex items-center gap-1">
+                          <Bot className="w-3 h-3" />
+                          <span>معاينات/بوتات: {cv.bot_views}</span>
+                        </span>
+                      )}
+                      {cv.last_viewed_at && (
+                        <span className="text-stone-500 dark:text-stone-400">
+                          آخر فتح: {formatRiyadhDateTime(cv.last_viewed_at)}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -216,6 +253,18 @@ export function CvPage() {
                 )}
                 <button
                   type="button"
+                  onClick={() => toggleViews(cv.id)}
+                  className={`touch-target px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 ${
+                    openViewsId === cv.id
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'border-stone-200 dark:border-stone-800'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>مين فتح الرابط؟ ({cv.human_views ?? 0})</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() =>
                     patchCv(cv.id, cv.is_revoked ? { regenerate_token: true } : { is_revoked: true })
                   }
@@ -225,6 +274,42 @@ export function CvPage() {
                   <span>{cv.is_revoked ? 'توليد رابط جديد' : 'إلغاء الرابط'}</span>
                 </button>
               </div>
+
+              {openViewsId === cv.id && (
+                <div className="mt-2 pt-3 border-t border-stone-100 dark:border-stone-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-stone-500">
+                    <span className="font-semibold text-stone-700 dark:text-stone-200">سجل فتح الرابط (الأحدث أولاً)</span>
+                    <span>الروابط المرسلة من صفحة الشركة تظهر باسم الشركة تلقائياً</span>
+                  </div>
+                  {viewsLoadingId === cv.id ? (
+                    <p className="text-xs text-stone-400 py-2">جارٍ التحميل...</p>
+                  ) : (viewsByCv[cv.id]?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-stone-400 py-2">لا توجد مشاهدات مسجلة بعد لهذا الرابط.</p>
+                  ) : (
+                    <div className="divide-y divide-stone-100 dark:divide-stone-800 max-h-60 overflow-y-auto">
+                      {viewsByCv[cv.id]?.map((v) => (
+                        <div key={v.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium truncate">
+                              {v.company_name || 'رابط عام (غير مرتبط بشركة)'}
+                            </span>
+                            {v.is_bot === 1 ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500">
+                                بوت / معاينة
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                                فتح بشري ✓
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(v.viewed_at)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>

@@ -1201,12 +1201,13 @@ phase3Router.post('/dedup/merge', async (c) => {
     );
   }
 
-  // 3. Reassign ALL activity tables (including interviews!) to keep_id
+  // 3. Reassign ALL activity tables (including interviews & cv_views!) to keep_id
   stmts.push(
     db.prepare(`UPDATE calls SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
     db.prepare(`UPDATE visits SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
     db.prepare(`UPDATE messages SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
-    db.prepare(`UPDATE interviews SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId)
+    db.prepare(`UPDATE interviews SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId),
+    db.prepare(`UPDATE cv_views SET company_id = ? WHERE company_id = ?`).bind(keepId, mergeId)
   );
 
   // 4. Smart field merge — keep the richest/highest-rank value for every column

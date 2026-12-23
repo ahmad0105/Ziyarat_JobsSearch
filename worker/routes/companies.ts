@@ -670,13 +670,21 @@ companiesRouter.get('/:id', async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
 
-  const [compRes, contactsRes, callsRes, visitsRes, msgsRes, interviewsRes] = await db.batch([
+  const [compRes, contactsRes, callsRes, visitsRes, msgsRes, interviewsRes, cvViewsRes] = await db.batch([
     db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id),
     db.prepare(`SELECT * FROM company_contacts WHERE company_id = ? ORDER BY is_primary DESC, created_at ASC`).bind(id),
     db.prepare(`SELECT * FROM calls WHERE company_id = ? ORDER BY called_at DESC LIMIT 50`).bind(id),
     db.prepare(`SELECT * FROM visits WHERE company_id = ? ORDER BY visited_at DESC LIMIT 50`).bind(id),
     db.prepare(`SELECT * FROM messages WHERE company_id = ? ORDER BY sent_at DESC LIMIT 50`).bind(id),
     db.prepare(`SELECT * FROM interviews WHERE company_id = ? ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 20`).bind(id),
+    db.prepare(
+      `SELECT v.id, v.cv_id, cv.label as cv_label, v.company_id, v.viewed_at, v.user_agent, v.is_bot
+       FROM cv_views v
+       LEFT JOIN cvs cv ON cv.id = v.cv_id
+       WHERE v.company_id = ?
+       ORDER BY v.viewed_at DESC
+       LIMIT 20`
+    ).bind(id),
   ]);
 
   const company = compRes.results[0] as Company | undefined;
@@ -703,6 +711,7 @@ companiesRouter.get('/:id', async (c) => {
     visits: visitsRes.results,
     messages: msgsRes.results,
     interviews: interviewsRes.results,
+    cv_views: cvViewsRes.results,
   });
 });
 

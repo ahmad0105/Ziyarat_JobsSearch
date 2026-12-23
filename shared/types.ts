@@ -189,6 +189,20 @@ export interface CvVersion {
   is_default: number;
   is_revoked: number;
   created_at: string;
+  human_views?: number;
+  bot_views?: number;
+  last_viewed_at?: string | null;
+}
+
+export interface CvViewRecord {
+  id: string;
+  cv_id: string;
+  company_id: string | null;
+  company_name?: string | null;
+  cv_label?: string | null;
+  viewed_at: string;
+  user_agent: string | null;
+  is_bot: number;
 }
 
 export interface MessageTemplate {
