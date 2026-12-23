@@ -420,7 +420,10 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
         setGeoLoading(false);
         if (mapRef.current) {
           mapRef.current.panTo(coords);
-          mapRef.current.setZoom(13);
+          const curZoom = mapRef.current.getZoom();
+          if (typeof curZoom !== 'number' || curZoom < 13) {
+            mapRef.current.setZoom(13);
+          }
         }
       },
       () => {
