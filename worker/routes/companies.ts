@@ -531,6 +531,7 @@ companiesRouter.post('/import-chunk', async (c) => {
     const cls = VALID_CLASSES.has((r.class || '').trim()) ? (r.class || '').trim() : 'B';
     const category = (r.category || '').trim() || null;
     const district = (r.district || '').trim() || null;
+    const crNumber = (r.cr_number || '').trim() || null;
     const address = (r.address || '').trim() || null;
     const careersUrl = (r.careers_url || '').trim() || null;
     const detectedStack = (r.detected_tech_stack || '').trim() || null;
@@ -575,6 +576,7 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextCategory = editedSet.has('category') ? existing.category : category;
       const nextClass = editedSet.has('company_class') || existing.class_override ? existing.company_class : cls;
       const nextAddress = editedSet.has('address') ? existing.address : (address || existing.address);
+      const nextCr = editedSet.has('cr_number') ? existing.cr_number : (existing.cr_number || crNumber);
       const nextDistrict = editedSet.has('district') ? existing.district : (district || existing.district);
       const nextLat = editedSet.has('lat') || existing.coords_source === 'gps_visit' ? existing.lat : (lat ?? existing.lat);
       const nextLng = editedSet.has('lng') || existing.coords_source === 'gps_visit' ? existing.lng : (lng ?? existing.lng);
@@ -592,7 +594,7 @@ companiesRouter.post('/import-chunk', async (c) => {
           .prepare(
             `UPDATE companies SET
               name_ar = ?, name_en = ?, name_display = ?, name_normalized = ?,
-              category = ?, company_class = ?, district = ?, address = ?, lat = ?, lng = ?,
+              category = ?, company_class = ?, cr_number = ?, district = ?, address = ?, lat = ?, lng = ?,
               website = ?, domain = ?, has_developers = ?, careers_url = ?,
               detected_tech_stack = ?, hiring_signal = ?, hub_building = ?,
               confidence = ?, low_confidence = ?,
@@ -602,7 +604,7 @@ companiesRouter.post('/import-chunk', async (c) => {
           )
           .bind(
             nextNameAr, nextNameEn, nextNameDisplay, nextNorm,
-            nextCategory, nextClass, nextDistrict, nextAddress, nextLat, nextLng,
+            nextCategory, nextClass, nextCr, nextDistrict, nextAddress, nextLat, nextLng,
             nextWebsite, nextDomain, nextHasDev, nextCareers,
             nextStack, nextHiringSig, nextHub,
             confidence ?? existing.confidence, lowConf,
@@ -617,16 +619,16 @@ companiesRouter.post('/import-chunk', async (c) => {
           .prepare(
             `INSERT INTO companies (
               id, name_ar, name_en, name_display, name_normalized, category,
-              company_class, filter_reason, district, address, lat, lng, coords_source,
+              company_class, filter_reason, cr_number, district, address, lat, lng, coords_source,
               website, domain, has_developers, careers_url, detected_tech_stack,
               hiring_signal, hub_building, import_batch_id,
               pipeline_status, confidence, low_confidence,
               source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
           )
           .bind(
             companyId, nameAr, nameEn, name, nameNorm, category,
-            cls, filterReason, district, address, lat, lng, lat !== null ? sourceType : null,
+            cls, filterReason, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
             primaryWebsite, domain, hasDevVal, careersUrl, detectedStack,
             hiringSigVal, hubBuilding, batchId,
             confidence, lowConf,
