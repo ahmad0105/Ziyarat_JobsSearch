@@ -204,8 +204,15 @@ NOISE_TEXT_RE = re.compile(
     re.I,
 )
 
-# High-precision queries targeting real Jeddah company contact/careers/CR pages (low listicle noise)
+# High-precision queries targeting real Jeddah company contact/careers/CR/ATS pages (low listicle noise)
 DEFAULT_SEARCH_QUERIES = [
+    # ATS portals (highest ROI: 1 credit = companies actively hiring SWEs in Jeddah right now)
+    'site:elevatus.io "Jeddah" ("software" OR "developer" OR "engineer")',
+    'site:talentera.com "Jeddah" ("software" OR "developer" OR "engineer")',
+    'site:workable.com "Jeddah" ("software" OR "developer" OR "engineer")',
+    'site:greenhouse.io OR site:lever.co "Jeddah" "engineer"',
+    'site:zohorecruit.com "Jeddah" ("developer" OR "software")',
+    # Core Jeddah company pages
     'intitle:"تواصل معنا" "جدة" "برمجيات" site:.sa',
     '"careers" "Jeddah" "software engineer" site:.sa',
     '"4030" "تقنية المعلومات" "جدة"',
@@ -224,11 +231,65 @@ DEFAULT_SEARCH_QUERIES = [
     '"Odoo" partner "Jeddah"',
 ]
 
+# Known Jeddah business towers / startup hubs for auto-tagging walk-in clusters (within ~250m)
+JEDDAH_HUB_BUILDINGS = [
+    ("Headquarters Business Park (HQ Tower)", 21.6223, 39.1088, re.compile(r"headquarters business|hq tower|برج المقر", re.I)),
+    ("King Road Tower (برج طريق الملك)", 21.6002, 39.1154, re.compile(r"king road tower|برج طريق الملك", re.I)),
+    ("Emaar Square (إعمار سكوير)", 21.5035, 39.2185, re.compile(r"emaar square|إعمار سكوير|اعمار سكوير|jeddah gate", re.I)),
+    ("Jameel Square (جميل سكوير)", 21.5529, 39.1462, re.compile(r"jameel square|جميل سكوير", re.I)),
+    ("Zahran Business Center (مركز زهران للأعمال)", 21.5648, 39.1433, re.compile(r"zahran business|مركز زهران", re.I)),
+    ("Al Murjanah Tower (برج المرجانة)", 21.5546, 39.1422, re.compile(r"murjanah tower|برج المرجان", re.I)),
+    ("The Space (النهضة)", 21.6138, 39.1235, re.compile(r"the space jeddah|ذا سبيس", re.I)),
+    ("Vibes Offices", 21.5670, 39.1560, re.compile(r"vibes offices|فايبز", re.I)),
+    ("White Spaces", 21.5605, 39.1440, re.compile(r"white spaces|وايت سبيس", re.I)),
+    ("Wadi Jeddah Innovation Hub (وادي جدة)", 21.4955, 39.2470, re.compile(r"wadi jeddah|وادي جدة", re.I)),
+    ("Blossom Accelerator (بلوسوم - الروضة)", 21.5655, 39.1550, re.compile(r"blossom accelerator|بلوسوم", re.I)),
+]
+
+ATS_PATTERNS = [
+    ("Elevatus", re.compile(r"https?://[a-z0-9.-]*elevatus\.io[^\s\"'<>]*", re.I)),
+    ("Talentera", re.compile(r"https?://[a-z0-9.-]*talentera\.com[^\s\"'<>]*", re.I)),
+    ("Workable", re.compile(r"https?://(?:apply\.)?workable\.com/[^\s\"'<>]+", re.I)),
+    ("Greenhouse", re.compile(r"https?://(?:boards|job-boards)\.greenhouse\.io/[^\s\"'<>]+", re.I)),
+    ("Lever", re.compile(r"https?://jobs\.lever\.co/[^\s\"'<>]+", re.I)),
+    ("Zoho Recruit", re.compile(r"https?://[a-z0-9.-]*zohorecruit\.[a-z.]+[^\s\"'<>]*", re.I)),
+    ("BambooHR", re.compile(r"https?://[a-z0-9.-]*bamboohr\.com/careers[^\s\"'<>]*", re.I)),
+    ("SmartRecruiters", re.compile(r"https?://careers\.smartrecruiters\.com/[^\s\"'<>]+", re.I)),
+    ("Oracle Cloud", re.compile(r"https?://[a-z0-9.-]*oraclecloud\.com/hcmUI/CandidateExperience[^\s\"'<>]*", re.I)),
+    ("SuccessFactors", re.compile(r"https?://career[s0-9.-]*\.successfactors\.com[^\s\"'<>]*", re.I)),
+]
+
+WA_LINK_RE = re.compile(
+    r"https?://(?:wa\.me|api\.whatsapp\.com/send\?phone=)(\+?\d{9,15})[^\s\"'<>]*", re.I
+)
+LINKEDIN_CO_RE = re.compile(
+    r"https?://(?:www\.|[a-z]{2}\.)?linkedin\.com/company/[a-zA-Z0-9._%-]+", re.I
+)
+GITHUB_ORG_RE = re.compile(
+    r"https?://(?:www\.)?github\.com/([a-zA-Z0-9][a-zA-Z0-9-]{1,38})(?:/|\b)", re.I
+)
+APP_STORE_RE = re.compile(r"https?://(?:apps\.apple\.com|play\.google\.com/store/apps)/[^\s\"'<>]+", re.I)
+MAPS_EMBED_RE = re.compile(
+    r"https?://(?:www\.)?(?:google\.[a-z.]+/maps|maps\.google\.[a-z.]+)[^\s\"'<>]+", re.I
+)
+COORD_AT_RE = re.compile(r"@(21\.\d{4,}),(39\.\d{4,})")
+COORD_PB_RE = re.compile(r"!2d(39\.\d{4,})!3d(21\.\d{4,})")
+COORD_Q_RE = re.compile(r"[?&](?:q|ll|destination|center)=(21\.\d{4,})(?:,|%2C)(39\.\d{4,})", re.I)
+JSON_LD_RE = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
+SITEMAP_LOC_RE = re.compile(r"<loc>\s*(https?://[^<\s]+)\s*</loc>", re.I)
+
+GITHUB_IGNORE_PATHS = {
+    "features", "enterprise", "pricing", "login", "signup", "explore", "topics",
+    "collections", "events", "sponsors", "about", "blog", "security", "site",
+}
+
 FIELDNAMES = [
     "class", "name", "category", "phones", "phone_types", "emails", "websites",
-    "cr_number", "district", "address", "lat", "lng", "confidence", "low_confidence",
-    "filter_reason", "has_developers", "careers_url", "detected_tech_stack",
-    "hiring_signal", "fit_score", "score_reason", "enriched_at",
+    "cr_number", "district", "hub_building", "address", "lat", "lng",
+    "confidence", "low_confidence", "filter_reason", "has_developers",
+    "careers_url", "ats_platform", "detected_tech_stack", "hiring_signal",
+    "linkedin_url", "whatsapp_url", "has_mobile_app", "engineering_proof",
+    "fit_score", "score_reason", "enriched_at",
     "source_type", "source_url", "source_id", "fetched_at",
 ]
 
@@ -374,6 +435,22 @@ def infer_district(address: str, lat_s: str, lng_s: str) -> str:
     return best_name if best_dist <= 5.5 else ""
 
 
+def infer_hub_building(address: str, lat_s: str, lng_s: str) -> str:
+    if address:
+        for label, _, _, rx in JEDDAH_HUB_BUILDINGS:
+            if rx.search(address):
+                return label
+    try:
+        lat = float(lat_s)
+        lng = float(lng_s)
+    except (TypeError, ValueError):
+        return ""
+    for label, hlat, hlng, _ in JEDDAH_HUB_BUILDINGS:
+        if haversine_km(lat, lng, hlat, hlng) <= 0.25:
+            return label
+    return ""
+
+
 def compute_fit_score(row: dict) -> tuple[int, str]:
     """General Software Engineering Fit Score (0-100), framework-agnostic."""
     score = 0
@@ -381,9 +458,15 @@ def compute_fit_score(row: dict) -> tuple[int, str]:
     if row.get("careers_url"):
         score += 30
         reasons.append("careers+30")
-    if row.get("has_developers") == "yes" or row.get("source_type") == "github_api":
+    if row.get("ats_platform"):
+        score += 10
+        reasons.append(f"ats:{row['ats_platform']}+10")
+    if row.get("has_developers") == "yes" or row.get("source_type") in ("github_api", "github_user_company"):
         score += 25
         reasons.append("devs+25")
+    if row.get("has_mobile_app") == "yes":
+        score += 10
+        reasons.append("app+10")
     stacks = {s.strip() for s in (row.get("detected_tech_stack") or "").split(",") if s.strip()}
     if stacks & REAL_ENGINEERING_STACKS:
         score += 20
@@ -392,7 +475,7 @@ def compute_fit_score(row: dict) -> tuple[int, str]:
     emails = row.get("emails") or ""
     has_mobile = any(classify_phone(p.strip()) == "mobile" for p in phones.split("|") if p.strip())
     has_hiring_email = any(HIRING_EMAIL_PREFIX_RE.match(e.strip()) for e in emails.split("|") if e.strip())
-    if has_mobile or has_hiring_email:
+    if has_mobile or has_hiring_email or row.get("whatsapp_url"):
         score += 15
         reasons.append("direct_contact+15")
     elif phones or emails:
@@ -488,6 +571,78 @@ def fetch_github_jeddah_orgs():
                 })
         except Exception as e:
             print(f"[GitHub] Skipped '{q}': {e}")
+    return results
+
+
+def fetch_github_jeddah_users(max_profiles: int = 25):
+    """Discover real Jeddah employers from active developers' GitHub profile 'company' fields."""
+    results = []
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    headers = {"Accept": "application/vnd.github+json"}
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    skip_companies = {
+        "freelance", "freelancer", "self-employed", "self employed", "student",
+        "kau", "king abdulaziz university", "university", "independent", "none", "n/a",
+        "github", "home", "jeddah", "saudi arabia", "remote",
+    }
+    url = "https://api.github.com/search/users?q=" + urllib.parse.quote("type:user location:Jeddah") + "&sort=followers&per_page=30"
+    seen_co = set()
+    try:
+        data = http_get_json(url, headers=headers)
+        for item in (data.get("items") or [])[:max_profiles]:
+            login = item.get("login")
+            if not login:
+                continue
+            try:
+                user = http_get_json(f"https://api.github.com/users/{login}", headers=headers)
+            except Exception:
+                continue
+            raw_co = (user.get("company") or "").strip().lstrip("@").strip()
+            if not raw_co or len(raw_co) < 2:
+                continue
+            norm_co = normalize_text(raw_co)
+            if not norm_co or norm_co in seen_co or any(sk in norm_co for sk in skip_companies):
+                continue
+            seen_co.add(norm_co)
+            blog = (user.get("blog") or "").strip()
+            if blog and not blog.startswith("http"):
+                blog = "https://" + blog
+            if any(s in blog for s in ("github.com", "linkedin.com", "twitter.com", "x.com", "medium.com")):
+                blog = ""
+            results.append({
+                "class": "B",
+                "name": raw_co[:80],
+                "category": "github_user_company",
+                "phones": "",
+                "phone_types": "",
+                "emails": "",
+                "websites": blog,
+                "cr_number": "",
+                "district": infer_district(user.get("location") or "", "", ""),
+                "hub_building": "",
+                "address": "جدة",
+                "lat": "",
+                "lng": "",
+                "confidence": "0.65",
+                "low_confidence": "0",
+                "filter_reason": f"github_dev_employer:{login}",
+                "has_developers": "yes",
+                "careers_url": "",
+                "ats_platform": "",
+                "detected_tech_stack": "",
+                "hiring_signal": "unknown",
+                "linkedin_url": "",
+                "whatsapp_url": "",
+                "has_mobile_app": "",
+                "engineering_proof": f"github_dev:@{login}",
+                "source_type": "github_user_company",
+                "source_url": user.get("html_url", ""),
+                "source_id": f"github_emp:{norm_co.replace(' ', '_')[:40]}",
+                "fetched_at": NOW_ISO,
+            })
+    except Exception as e:
+        print(f"[GitHub Users] Skipped: {e}")
     return results
 
 
@@ -634,16 +789,22 @@ def load_curated_seed_file():
                 "websites": (r.get("websites") or "").strip(),
                 "cr_number": (r.get("cr_number") or "").strip(),
                 "district": (r.get("district") or "").strip(),
+                "hub_building": (r.get("hub_building") or "").strip(),
                 "address": (r.get("address") or "جدة").strip(),
                 "lat": (r.get("lat") or "").strip(),
                 "lng": (r.get("lng") or "").strip(),
-                "confidence": "0.85",
+                "confidence": "0.90",
                 "low_confidence": "0",
                 "filter_reason": "saudi_ecosystem_seed",
                 "has_developers": (r.get("has_developers") or "unknown").strip(),
                 "careers_url": (r.get("careers_url") or "").strip(),
-                "detected_tech_stack": "",
-                "hiring_signal": "unknown",
+                "ats_platform": (r.get("ats_platform") or "").strip(),
+                "detected_tech_stack": (r.get("detected_tech_stack") or "").strip(),
+                "hiring_signal": (r.get("hiring_signal") or ("active" if r.get("careers_url") else "unknown")).strip(),
+                "linkedin_url": (r.get("linkedin_url") or "").strip(),
+                "whatsapp_url": (r.get("whatsapp_url") or "").strip(),
+                "has_mobile_app": (r.get("has_mobile_app") or "").strip(),
+                "engineering_proof": (r.get("engineering_proof") or "").strip(),
                 "source_type": (r.get("source_type") or "saudi_ecosystem").strip(),
                 "source_url": (r.get("source_url") or "").strip(),
                 "source_id": (r.get("source_id") or f"seed:{normalize_text(name)}").strip(),
@@ -786,6 +947,185 @@ def fetch_search_api_discovery(
     return found
 
 
+def extract_coords_from_text(text: str) -> tuple[str, str]:
+    for rx, swap in ((COORD_AT_RE, False), (COORD_Q_RE, False), (COORD_PB_RE, True)):
+        m = rx.search(text)
+        if m:
+            lat_s, lng_s = (m.group(2), m.group(1)) if swap else (m.group(1), m.group(2))
+            try:
+                lat, lng = float(lat_s), float(lng_s)
+                if 21.20 <= lat <= 21.90 and 38.95 <= lng <= 39.45:
+                    return f"{lat:.6f}", f"{lng:.6f}"
+            except ValueError:
+                pass
+    return "", ""
+
+
+def _walk_json_ld(node, row: dict):
+    if isinstance(node, list):
+        for item in node:
+            _walk_json_ld(item, row)
+        return
+    if not isinstance(node, dict):
+        return
+    # Coordinates
+    geo = node.get("geo")
+    if isinstance(geo, dict) and not (row.get("lat") and row.get("lng")):
+        try:
+            lat = float(geo.get("latitude"))
+            lng = float(geo.get("longitude"))
+            if 21.20 <= lat <= 21.90 and 38.95 <= lng <= 39.45:
+                row["lat"] = f"{lat:.6f}"
+                row["lng"] = f"{lng:.6f}"
+        except (TypeError, ValueError):
+            pass
+    # Telephone
+    tel = node.get("telephone")
+    if isinstance(tel, str):
+        cp = clean_saudi_phone(tel)
+        if cp:
+            cur = [p.strip() for p in (row.get("phones") or "").split("|") if p.strip()]
+            if cp not in cur and len(cur) < 4:
+                cur.append(cp)
+                row["phones"] = " | ".join(cur)
+                row["phone_types"] = " | ".join(sorted({classify_phone(p) for p in cur}))
+    # Email
+    em = node.get("email")
+    if isinstance(em, str) and "@" in em:
+        el = em.replace("mailto:", "").strip().lower()
+        cur_e = [e.strip().lower() for e in (row.get("emails") or "").split("|") if e.strip()]
+        if el not in cur_e and not any(bd in el for bd in BAD_EMAIL_DOMAINS) and len(cur_e) < 3:
+            cur_e.append(el)
+            row["emails"] = " | ".join(cur_e)
+    # Address / district
+    addr = node.get("address")
+    if isinstance(addr, dict):
+        parts = [str(addr.get(k) or "").strip() for k in ("streetAddress", "addressLocality", "addressRegion")]
+        addr_str = ", ".join(p for p in parts if p)
+        if addr_str and not row.get("district"):
+            row["district"] = infer_district(addr_str, row.get("lat") or "", row.get("lng") or "")
+        if addr_str and (not row.get("address") or row.get("address") == "جدة"):
+            row["address"] = addr_str[:160]
+    # sameAs social/engineering links
+    same_as = node.get("sameAs")
+    if isinstance(same_as, str):
+        same_as = [same_as]
+    if isinstance(same_as, list):
+        for s in same_as:
+            if not isinstance(s, str):
+                continue
+            if "linkedin.com/company/" in s.lower() and not row.get("linkedin_url"):
+                row["linkedin_url"] = s.strip()
+            if "github.com/" in s.lower():
+                gm = GITHUB_ORG_RE.search(s)
+                if gm and gm.group(1).lower() not in GITHUB_IGNORE_PATHS:
+                    proofs = [p.strip() for p in (row.get("engineering_proof") or "").split("|") if p.strip()]
+                    tag = f"github:{gm.group(1)}"
+                    if tag not in proofs:
+                        proofs.append(tag)
+                        row["engineering_proof"] = " | ".join(proofs[:4])
+                    row["has_developers"] = "yes"
+    for v in node.values():
+        if isinstance(v, (dict, list)):
+            _walk_json_ld(v, row)
+
+
+def extract_json_ld(html: str, row: dict):
+    for raw in JSON_LD_RE.findall(html)[:6]:
+        try:
+            data = json.loads(raw.strip())
+            _walk_json_ld(data, row)
+        except Exception:
+            continue
+
+
+def extract_golden_links(html: str, row: dict):
+    # JSON-LD structured data (GeoCoordinates, telephone, sameAs)
+    extract_json_ld(html, row)
+
+    # Embedded Google Maps iframes / links for missing lat/lng (0 API credits!)
+    if not (row.get("lat") and row.get("lng")):
+        for m_url in MAPS_EMBED_RE.findall(html)[:8]:
+            lat_s, lng_s = extract_coords_from_text(html_lib.unescape(m_url))
+            if lat_s and lng_s:
+                row["lat"], row["lng"] = lat_s, lng_s
+                break
+
+    # Direct WhatsApp link (often a mobile number different from landline!)
+    wm = WA_LINK_RE.search(html)
+    if wm and not row.get("whatsapp_url"):
+        wa_phone = clean_saudi_phone(wm.group(1))
+        if wa_phone:
+            row["whatsapp_url"] = f"https://wa.me/{wa_phone.lstrip('+')}"
+            cur = [p.strip() for p in (row.get("phones") or "").split("|") if p.strip()]
+            if wa_phone not in cur and len(cur) < 4:
+                cur.insert(0, wa_phone)
+                row["phones"] = " | ".join(cur)
+                row["phone_types"] = " | ".join(sorted({classify_phone(p) for p in cur}))
+
+    # Company LinkedIn URL
+    if not row.get("linkedin_url"):
+        lm = LINKEDIN_CO_RE.search(html)
+        if lm:
+            row["linkedin_url"] = lm.group(0).rstrip("/")
+
+    # Proof of real engineering: published mobile app or GitHub org
+    proofs = [p.strip() for p in (row.get("engineering_proof") or "").split("|") if p.strip()]
+    if APP_STORE_RE.search(html):
+        row["has_mobile_app"] = "yes"
+        row["has_developers"] = "yes"
+        if "mobile_app" not in proofs:
+            proofs.append("mobile_app")
+
+    gm = GITHUB_ORG_RE.search(html)
+    if gm and gm.group(1).lower() not in GITHUB_IGNORE_PATHS:
+        tag = f"github:{gm.group(1)}"
+        if tag not in proofs:
+            proofs.append(tag)
+        row["has_developers"] = "yes"
+
+    # ATS portals (Elevatus / Talentera / Workable / Greenhouse / Lever / etc.)
+    for ats_name, rx in ATS_PATTERNS:
+        am = rx.search(html)
+        if am:
+            row["ats_platform"] = ats_name
+            if not row.get("careers_url"):
+                row["careers_url"] = am.group(0).rstrip(".,)")
+            row["hiring_signal"] = "active"
+            tag = f"ats:{ats_name}"
+            if tag not in proofs:
+                proofs.append(tag)
+            break
+
+    if proofs:
+        row["engineering_proof"] = " | ".join(proofs[:4])
+
+    # Auto-tag hub_building if coordinates/address match a known Jeddah business hub
+    if not row.get("hub_building"):
+        hub = infer_hub_building(row.get("address") or "", row.get("lat") or "", row.get("lng") or "")
+        if hub:
+            row["hub_building"] = hub
+
+
+def fetch_sitemap_discover(origin: str, row: dict) -> str:
+    """Checks /sitemap.xml to uncover hidden /careers or /contact URLs (React/Next.js SPAs). Returns contact_url if found."""
+    try:
+        req = urllib.request.Request(origin + "/sitemap.xml", headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            xml = resp.read(120_000).decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+    contact_url = ""
+    for loc in SITEMAP_LOC_RE.findall(xml)[:120]:
+        low = loc.lower()
+        if not row.get("careers_url") and any(k in low for k in ("/career", "/jobs", "/join-us", "/hiring")):
+            row["careers_url"] = loc.strip()
+            row["hiring_signal"] = "active"
+        if not contact_url and any(k in low for k in ("/contact", "/اتصل", "/تواصل")):
+            contact_url = loc.strip()
+    return contact_url
+
+
 def extract_contacts_from_html(html: str, row: dict):
     # Phones (Saudi only)
     existing_phones = [p.strip() for p in (row.get("phones") or "").split("|") if p.strip()]
@@ -819,7 +1159,10 @@ def extract_contacts_from_html(html: str, row: dict):
 
     # District if missing
     if not row.get("district"):
-        row["district"] = infer_district(html[:12000], "", "")
+        row["district"] = infer_district(html[:12000], row.get("lat") or "", row.get("lng") or "")
+
+    # Golden links, JSON-LD, Maps iframe, ATS, mobile app, hub_building
+    extract_golden_links(html, row)
 
 
 def enrich_website(row: dict, force_enrich: bool = False) -> dict:
@@ -886,30 +1229,37 @@ def enrich_website(row: dict, force_enrich: bool = False) -> dict:
         if row.get("low_confidence") == "1":
             row["low_confidence"] = "0"
 
-    # Extract contacts from homepage
+    # Extract contacts + JSON-LD + Maps coords + WhatsApp/LinkedIn/App/ATS from homepage
     extract_contacts_from_html(html, row)
 
-    # If still missing phone or hiring email, politely fetch ONE /contact page
-    need_phone = not row.get("phones")
-    need_email = not row.get("emails")
-    if need_phone or need_email:
+    # Check /sitemap.xml if still missing careers or contact info (helps React/Next.js SPAs)
+    sitemap_contact_url = ""
+    if not row.get("careers_url") or not row.get("phones") or not (row.get("lat") and row.get("lng")):
+        sitemap_contact_url = fetch_sitemap_discover(origin, row)
+
+    # If still missing phone, email, or coords, politely fetch ONE /contact page
+    need_more = not row.get("phones") or not row.get("emails") or not (row.get("lat") and row.get("lng"))
+    if need_more:
         contact_m = CONTACT_LINK_RE.search(html)
-        if contact_m:
-            contact_url = urllib.parse.urljoin(target, contact_m.group(1).strip())
-            if extract_domain(contact_url) == extract_domain(origin):
-                try:
-                    req2 = urllib.request.Request(contact_url, headers={"User-Agent": USER_AGENT})
-                    with urllib.request.urlopen(req2, timeout=5) as resp2:
-                        if "text/html" in (resp2.headers.get("Content-Type") or "").lower():
-                            c_html = resp2.read(120_000).decode("utf-8", errors="ignore")
-                            extract_contacts_from_html(c_html, row)
-                            if not row.get("careers_url"):
-                                cm2 = CAREERS_LINK_RE.search(c_html)
-                                if cm2:
-                                    row["careers_url"] = urllib.parse.urljoin(contact_url, cm2.group(1).strip())
-                                    row["hiring_signal"] = "active"
-                except Exception:
-                    pass
+        contact_url = (
+            urllib.parse.urljoin(target, contact_m.group(1).strip())
+            if contact_m
+            else sitemap_contact_url
+        )
+        if contact_url and extract_domain(contact_url) == extract_domain(origin):
+            try:
+                req2 = urllib.request.Request(contact_url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req2, timeout=5) as resp2:
+                    if "text/html" in (resp2.headers.get("Content-Type") or "").lower():
+                        c_html = resp2.read(140_000).decode("utf-8", errors="ignore")
+                        extract_contacts_from_html(c_html, row)
+                        if not row.get("careers_url"):
+                            cm2 = CAREERS_LINK_RE.search(c_html)
+                            if cm2:
+                                row["careers_url"] = urllib.parse.urljoin(contact_url, cm2.group(1).strip())
+                                row["hiring_signal"] = "active"
+            except Exception:
+                pass
 
     return row
 
@@ -922,9 +1272,23 @@ def print_summary(rows: list[dict]):
     print(f"SUMMARY ({len(rows)} companies) | {format_usage_line()}")
     print(f"  Classes: A={sum(1 for r in rows if r.get('class')=='A')} | B={sum(1 for r in rows if r.get('class')=='B')}")
     print(f"  Fit Score: >=60 (Hot)={hot} | 35-59={mid} | <35={len(rows)-hot-mid}")
-    print(f"  Data: phone={sum(1 for r in rows if r.get('phones'))} | email={sum(1 for r in rows if r.get('emails'))} | district={sum(1 for r in rows if r.get('district'))} | CR={sum(1 for r in rows if r.get('cr_number'))}")
-    print(f"  Signals: devs=yes:{sum(1 for r in rows if r.get('has_developers')=='yes')} | careers={sum(1 for r in rows if r.get('careers_url'))} | stack={sum(1 for r in rows if r.get('detected_tech_stack'))}")
-    print(f"  Sources: {dict(by_src.most_common(6))}")
+    print(
+        f"  Data: phone={sum(1 for r in rows if r.get('phones'))} | "
+        f"email={sum(1 for r in rows if r.get('emails'))} | "
+        f"coords={sum(1 for r in rows if r.get('lat') and r.get('lng'))} | "
+        f"district={sum(1 for r in rows if r.get('district'))} | "
+        f"CR={sum(1 for r in rows if r.get('cr_number'))} | "
+        f"hubs={sum(1 for r in rows if r.get('hub_building'))}"
+    )
+    print(
+        f"  Signals: devs=yes:{sum(1 for r in rows if r.get('has_developers')=='yes')} | "
+        f"careers={sum(1 for r in rows if r.get('careers_url'))} | "
+        f"ATS={sum(1 for r in rows if r.get('ats_platform'))} | "
+        f"app={sum(1 for r in rows if r.get('has_mobile_app')=='yes')} | "
+        f"wa={sum(1 for r in rows if r.get('whatsapp_url'))} | "
+        f"linkedin={sum(1 for r in rows if r.get('linkedin_url'))}"
+    )
+    print(f"  Sources: {dict(by_src.most_common(7))}")
 
 
 def review_candidates(candidates: list[dict]) -> list[dict]:
@@ -1030,9 +1394,13 @@ def main():
         r["phone_types"] = " | ".join(sorted({classify_phone(p) for p in valid_phones})) if valid_phones else ""
         if not (r.get("district") or "").strip():
             r["district"] = infer_district(r.get("address") or "", r.get("lat") or "", r.get("lng") or "")
+        if not (r.get("hub_building") or "").strip():
+            r["hub_building"] = infer_hub_building(r.get("address") or "", r.get("lat") or "", r.get("lng") or "")
         for col, default_v in [
-            ("cr_number", ""), ("has_developers", "unknown"), ("careers_url", ""),
-            ("detected_tech_stack", ""), ("hiring_signal", "unknown"),
+            ("cr_number", ""), ("hub_building", ""), ("has_developers", "unknown"),
+            ("careers_url", ""), ("ats_platform", ""), ("detected_tech_stack", ""),
+            ("hiring_signal", "unknown"), ("linkedin_url", ""), ("whatsapp_url", ""),
+            ("has_mobile_app", ""), ("engineering_proof", ""),
             ("fit_score", "0"), ("score_reason", ""), ("enriched_at", ""),
         ]:
             r.setdefault(col, default_v)
@@ -1042,8 +1410,12 @@ def main():
     new_candidates = []
     if not args.skip_sources:
         gh = fetch_github_jeddah_orgs()
-        print(f"[GitHub] {len(gh)} orgs")
+        print(f"[GitHub Orgs] {len(gh)} orgs")
         new_candidates.extend(gh)
+
+        ghu = fetch_github_jeddah_users()
+        print(f"[GitHub Users] {len(ghu)} Jeddah dev employers")
+        new_candidates.extend(ghu)
 
         osm = fetch_osm_jeddah_tech()
         print(f"[OSM Overpass] {len(osm)} offices")
