@@ -191,7 +191,9 @@ NOISE_DOMAINS = [
     "spa.gov.sa", "monshaat.gov.sa", "mcit.gov.sa", "uqu.edu.sa", "kau.edu.sa",
     "bayut.sa", "evendo.com", "saudiexpats.com", "saddlepoint.sa", "rakez.sa",
     "forsank.com", "allematalghnia.com", "growaxis.net", "socialzmarketing.com",
-    "projectsegy.com",
+    "projectsegy.com", "founditgulf.com", "bluepages.com.sa", "ajel.sa",
+    "jobs-arab.com", "arabjobs.com", "blog-directory.org", "t.me",
+    "wazaeeef.blogspot.com", "careerjet.com.sa", "x-kaizen.com",
 ]
 NOISE_TEXT_RE = re.compile(
     r"نقل عفش|نقل العفش|تنظيف زجاج|مكافحة حشرات|شقق عزاب|للبيع في جدة|"
