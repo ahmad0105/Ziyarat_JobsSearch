@@ -176,10 +176,11 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   const [districtFilter, setDistrictFilter] = useState('');
   const districtSelectRef = useRef<HTMLSelectElement>(null);
 
-  // Active Tour Mode (Multi-stop route planner)
+  // Active Tour Mode (Multi-stop route planner) & Gap-Filler Radar
   const [tourMode, setTourMode] = useState(false);
   const [tourIds, setTourIds] = useState<string[]>([]);
   const [tourStepIdx, setTourStepIdx] = useState(0);
+  const [radarKm, setRadarKm] = useState<number | null>(null);
 
   // Selected company on map
   const [selected, setSelected] = useState<MapPinItem | null>(null);
@@ -238,6 +239,20 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
       return true;
     });
   }, [companies, clsFilter, statusFilter, districtFilter]);
+
+  const gapFillerPicks = useMemo(() => {
+    if (!radarKm) return [];
+    const origin = userPos ?? JEDDAH_CENTER;
+    return filtered
+      .filter((c) => c.pipeline_status === 'new' || c.pipeline_status === 'called' || c.pipeline_status === 'visit_scheduled')
+      .map((c) => ({
+        company: c,
+        distanceKm: Number(haversineKm(origin.lat, origin.lng, c.lat, c.lng).toFixed(2)),
+      }))
+      .filter((x) => x.distanceKm <= radarKm)
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, 3);
+  }, [filtered, radarKm, userPos]);
 
   const nearestList = useMemo(() => {
     const origin = userPos ?? JEDDAH_CENTER;
@@ -701,7 +716,70 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
             <option key={d} value={d}>{d}</option>
           ))}
         </select>
+
+        {/* Nearby Gap-Filler Radar Chips */}
+        <div className="flex items-center gap-1 mr-auto">
+          <span className="text-[11px] text-stone-500 hidden sm:inline">رادار قريب:</span>
+          {[
+            { km: 0.5, label: '500م' },
+            { km: 1, label: '1كم' },
+            { km: 3, label: '3كم' },
+          ].map((r) => (
+            <button
+              key={r.km}
+              type="button"
+              onClick={() => setRadarKm((cur) => (cur === r.km ? null : r.km))}
+              className={`px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors ${
+                radarKm === r.km
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+              }`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {/* Gap-Filler Radar Result Strip */}
+      {radarKm !== null && (
+        <section className="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-amber-900 dark:text-amber-200">
+              أقرب 3 شركات لم تُزر ضمن {radarKm < 1 ? `${radarKm * 1000} متر` : `${radarKm} كم`}
+              {!userPos && ' (من وسط جدة — اضغط «حدد موقعي» للدقة)'}
+            </span>
+            <button type="button" onClick={() => setRadarKm(null)} className="text-amber-800 dark:text-amber-300 underline">
+              إغلاق
+            </button>
+          </div>
+          {gapFillerPicks.length === 0 ? (
+            <p className="text-xs text-stone-500">لا توجد شركات غير مُزارة ضمن هذا النطاق.</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {gapFillerPicks.map(({ company: c, distanceKm }) => (
+                <div key={c.id} className="p-2.5 rounded-xl bg-white dark:bg-stone-900 border border-amber-200/70 dark:border-amber-900/60 flex items-center justify-between gap-2">
+                  <button type="button" onClick={() => onOpenCompany(c.id)} className="text-right min-w-0 flex-1">
+                    <div className="font-bold text-xs truncate">{c.name_display}</div>
+                    <div className="text-[11px] text-stone-500">
+                      {distanceKm < 1 ? `${Math.round(distanceKm * 1000)} م` : `${distanceKm} كم`} · فئة {c.company_class}
+                    </div>
+                  </button>
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="p-2 rounded-lg bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300"
+                    aria-label="اتجاهات"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {geoError && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">

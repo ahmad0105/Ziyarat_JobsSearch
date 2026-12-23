@@ -64,14 +64,18 @@ statsRouter.get('/stats', async (c) => {
       GROUP BY COALESCE(phone_type, 'other')
     `),
     db.prepare(`
-      SELECT district, COUNT(*) as cnt
+      SELECT
+        district,
+        COUNT(*) as cnt,
+        SUM(CASE WHEN pipeline_status != 'new' THEN 1 ELSE 0 END) as contacted,
+        SUM(CASE WHEN pipeline_status IN ('visited', 'follow_up') THEN 1 ELSE 0 END) as visited
       FROM companies
       WHERE company_class != 'excluded'
         AND district IS NOT NULL
         AND TRIM(district) != ''
       GROUP BY district
       ORDER BY cnt DESC
-      LIMIT 12
+      LIMIT 15
     `),
   ]);
 
@@ -150,12 +154,20 @@ statsRouter.get('/stats', async (c) => {
     phoneTypes[row.phone_type] = Number(row.cnt ?? 0);
   }
 
-  const topDistricts = (districtsRes.results as { district: string; cnt: number }[]).map(
-    (r) => ({
+  const topDistricts = (
+    districtsRes.results as { district: string; cnt: number; contacted?: number; visited?: number }[]
+  ).map((r) => {
+    const count = Number(r.cnt ?? 0);
+    const contacted = Number(r.contacted ?? 0);
+    const visited = Number(r.visited ?? 0);
+    return {
       district: r.district,
-      count: Number(r.cnt ?? 0),
-    })
-  );
+      count,
+      contacted,
+      visited,
+      coverage_pct: count > 0 ? Math.round((contacted / count) * 100) : 0,
+    };
+  });
 
   const hiringStages: Record<string, number> = {
     none: 0,

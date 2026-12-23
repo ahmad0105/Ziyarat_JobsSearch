@@ -839,13 +839,15 @@ companiesRouter.post('/:id/contacts', async (c) => {
   const now = nowIso();
   const consent = body.whatsapp_consent ? 1 : 0;
 
+  const linkedinUrl = typeof body.linkedin_url === 'string' ? body.linkedin_url.trim() || null : null;
+
   try {
     await c.env.DB.prepare(
       `INSERT INTO company_contacts (
         id, company_id, contact_type, value, phone_type, owner_name, owner_role,
-        is_primary, whatsapp_consent, whatsapp_consent_at,
+        linkedin_url, is_primary, whatsapp_consent, whatsapp_consent_at,
         source_type, source_url, fetched_at, last_verified, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         id,
@@ -855,6 +857,7 @@ companiesRouter.post('/:id/contacts', async (c) => {
         phoneType,
         typeof body.owner_name === 'string' ? body.owner_name.trim() || null : null,
         typeof body.owner_role === 'string' ? body.owner_role.trim() || null : null,
+        linkedinUrl,
         body.is_primary ? 1 : 0,
         consent,
         consent ? now : null,
@@ -890,6 +893,10 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
   if ('owner_role' in body) {
     updates.push(`owner_role = ?`);
     params.push(typeof body.owner_role === 'string' ? body.owner_role.trim() || null : null);
+  }
+  if ('linkedin_url' in body) {
+    updates.push(`linkedin_url = ?`);
+    params.push(typeof body.linkedin_url === 'string' ? body.linkedin_url.trim() || null : null);
   }
   if ('is_primary' in body) {
     updates.push(`is_primary = ?`);

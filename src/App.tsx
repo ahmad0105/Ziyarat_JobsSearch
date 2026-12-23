@@ -108,7 +108,7 @@ export default function App() {
   });
 
   const [offline, setOffline] = useState(!navigator.onLine);
-  const { pendingCount, syncing, lastSyncMessage, syncNow } = useOfflineQueue();
+  const { pendingCount, failedActions, syncing, lastSyncMessage, syncNow, retryFailed, discardFailed } = useOfflineQueue();
 
   useEffect(() => {
     const onHashChange = () => {
@@ -175,9 +175,12 @@ export default function App() {
       onToggleDark={() => setDark((d) => !d)}
       offline={offline}
       pendingSyncCount={pendingCount}
+      failedActions={failedActions}
       syncing={syncing}
       lastSyncMessage={lastSyncMessage}
       onSyncNow={() => void syncNow()}
+      onRetryFailed={retryFailed}
+      onDiscardFailed={discardFailed}
     >
       {selectedCompanyId ? (
         <CompanyDetailPage

@@ -12,7 +12,9 @@ import {
   CheckCircle2,
   RefreshCw,
   WifiOff,
+  AlertTriangle,
 } from 'lucide-react';
+import type { OfflineAction } from '../lib/offlineQueue';
 
 export type NavTab =
   | 'today'
@@ -30,9 +32,12 @@ interface LayoutProps {
   onToggleDark: () => void;
   offline: boolean;
   pendingSyncCount?: number;
+  failedActions?: OfflineAction[];
   syncing?: boolean;
   lastSyncMessage?: string | null;
   onSyncNow?: () => void;
+  onRetryFailed?: (id: string) => void;
+  onDiscardFailed?: (id: string) => void;
   children: React.ReactNode;
 }
 
@@ -56,9 +61,12 @@ export function Layout({
   onToggleDark,
   offline,
   pendingSyncCount = 0,
+  failedActions = [],
   syncing = false,
   lastSyncMessage = null,
   onSyncNow,
+  onRetryFailed,
+  onDiscardFailed,
   children,
 }: LayoutProps) {
   return (
@@ -203,10 +211,49 @@ export function Layout({
           </div>
         )}
 
-        {lastSyncMessage && pendingSyncCount === 0 && (
+        {lastSyncMessage && pendingSyncCount === 0 && failedActions.length === 0 && (
           <div className="bg-emerald-600 dark:bg-emerald-800 text-white text-xs sm:text-sm px-4 py-2 flex items-center justify-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{lastSyncMessage}</span>
+          </div>
+        )}
+
+        {failedActions.length > 0 && (
+          <div className="bg-red-50 dark:bg-red-950/60 border-b border-red-200 dark:border-red-900 text-red-800 dark:text-red-200 text-xs px-4 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-center gap-1.5 font-bold">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>فشلت مزامنة {failedActions.length} عملية (أخطاء بيانات — يرجى المراجعة):</span>
+            </div>
+            <div className="max-w-3xl mx-auto space-y-1">
+              {failedActions.slice(0, 3).map((fa) => (
+                <div key={fa.id} className="flex flex-wrap items-center justify-between gap-2 bg-white/70 dark:bg-stone-900/60 rounded-lg px-2.5 py-1.5">
+                  <span className="min-w-0 truncate">
+                    <strong>{fa.label || fa.method}</strong>
+                    {fa.lastError ? ` — ${fa.lastError}` : ''}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onRetryFailed && (
+                      <button
+                        type="button"
+                        onClick={() => onRetryFailed(fa.id)}
+                        className="px-2 py-0.5 rounded bg-red-700 text-white font-medium"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                    {onDiscardFailed && (
+                      <button
+                        type="button"
+                        onClick={() => onDiscardFailed(fa.id)}
+                        className="px-2 py-0.5 rounded border border-red-300 dark:border-red-800"
+                      >
+                        حذف
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

@@ -89,6 +89,30 @@ interface CompanyDetailPageProps {
 
 type SubTab = 'overview' | 'call' | 'visit' | 'interview' | 'outreach';
 
+// Lightweight module-level cache (60s TTL) to avoid re-fetching settings/templates/cvs on every company open
+const SHARED_CACHE_TTL_MS = 60_000;
+let sharedCache: {
+  fetchedAt: number;
+  profile: UserProfile;
+  templates: MessageTemplate[];
+  cvs: CvVersion[];
+} | null = null;
+
+function pickTemplateForStatus(
+  templates: MessageTemplate[],
+  status: PipelineStatus
+): MessageTemplate | undefined {
+  const desiredStage =
+    status === 'visited'
+      ? 'after_visit'
+      : status === 'follow_up'
+        ? 'follow_up'
+        : status === 'called' || status === 'visit_scheduled'
+          ? 'after_call'
+          : 'first_contact';
+  return templates.find((t) => t.stage === desiredStage) ?? templates[0];
+}
+
 export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps) {
   const [data, setData] = useState<DetailData | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -98,10 +122,23 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const [error, setError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [toast, setToast] = useState<string | null>(null);
+  const [postCallSuggestion, setPostCallSuggestion] = useState<{ label: string; tab: SubTab } | null>(null);
 
   // Add Contact form
   const [showAddContact, setShowAddContact] = useState(false);
-  const [ctForm, setCtForm] = useState({ contact_type: 'phone', value: '', owner_name: '', owner_role: '', whatsapp_consent: false });
+  const [ctForm, setCtForm] = useState({
+    contact_type: 'phone',
+    value: '',
+    owner_name: '',
+    owner_role: '',
+    linkedin_url: '',
+    whatsapp_consent: false,
+  });
+
+  // Editable overview fields with explicit Save button
+  const [infoForm, setInfoForm] = useState({ specialty: '', address: '', notes: '' });
+  const [infoDirty, setInfoDirty] = useState(false);
+  const [infoSaving, setInfoSaving] = useState(false);
 
   // Call form (draft preserved offline)
   const [callForm, setCallForm] = useState(() =>
@@ -130,7 +167,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     })
   );
 
-  // Interview form
+  // Interview form (supports adding & editing existing interview)
+  const [editingInterviewId, setEditingInterviewId] = useState<string | null>(null);
   const [ivForm, setIvForm] = useState({
     stage: 'hr' as InterviewStage,
     scheduled_at: '',
@@ -159,28 +197,52 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     setTimeout(() => setToast(null), durationMs);
   };
 
-  const loadAll = async () => {
+  const loadAll = async (forceRefreshShared = false) => {
     setLoading(true);
     setError(null);
     try {
-      const [detail, settingsRes, tplRes, cvRes] = await Promise.all([
-        apiFetch<DetailData>(`/api/companies/${companyId}`),
-        apiFetch<{ profile: UserProfile }>('/api/settings'),
-        apiFetch<{ templates: MessageTemplate[] }>('/api/templates'),
-        apiFetch<{ cvs: CvVersion[] }>('/api/cvs'),
-      ]);
-      setData(detail);
-      setProfile(settingsRes.profile);
-      setTemplates(tplRes.templates);
-      setCvs(cvRes.cvs);
+      const now = Date.now();
+      const cacheFresh = !forceRefreshShared && sharedCache && now - sharedCache.fetchedAt < SHARED_CACHE_TTL_MS;
 
-      // Set sensible defaults for outreach
-      const defaultCv = cvRes.cvs.find((x) => x.is_default === 1 && x.is_revoked === 0) ?? cvRes.cvs.find((x) => x.is_revoked === 0);
+      const detailPromise = apiFetch<DetailData>(`/api/companies/${companyId}`);
+      const [detail, shared] = cacheFresh && sharedCache
+        ? [await detailPromise, sharedCache]
+        : await Promise.all([
+            detailPromise,
+            Promise.all([
+              apiFetch<{ profile: UserProfile }>('/api/settings'),
+              apiFetch<{ templates: MessageTemplate[] }>('/api/templates'),
+              apiFetch<{ cvs: CvVersion[] }>('/api/cvs'),
+            ]).then(([s, t, cv]) => {
+              const entry = { fetchedAt: Date.now(), profile: s.profile, templates: t.templates, cvs: cv.cvs };
+              sharedCache = entry;
+              return entry;
+            }),
+          ]);
+
+      setData(detail);
+      setProfile(shared.profile);
+      setTemplates(shared.templates);
+      setCvs(shared.cvs);
+      setInfoForm({
+        specialty: detail.company.specialty ?? '',
+        address: detail.company.address ?? '',
+        notes: detail.company.notes ?? '',
+      });
+      setInfoDirty(false);
+
+      // Set sensible defaults for outreach (auto-pick template matching pipeline_status)
+      const defaultCv =
+        shared.cvs.find((x) => x.is_default === 1 && x.is_revoked === 0) ??
+        shared.cvs.find((x) => x.is_revoked === 0);
       if (defaultCv) setOutCvId((cur) => cur || defaultCv.id);
-      if (tplRes.templates[0]) setOutTemplateId((cur) => cur || tplRes.templates[0].id);
+      const suggestedTpl = pickTemplateForStatus(shared.templates, detail.company.pipeline_status);
+      if (suggestedTpl) setOutTemplateId((cur) => cur || suggestedTpl.id);
       setOutActivity((cur) => cur || detail.company.specialty || detail.company.category || 'تقنية المعلومات');
 
-      const firstMobile = detail.contacts.find((c) => c.contact_type === 'phone' && c.phone_type === 'mobile') ?? detail.contacts.find((c) => c.contact_type === 'phone');
+      const firstMobile =
+        detail.contacts.find((c) => c.contact_type === 'phone' && c.phone_type === 'mobile') ??
+        detail.contacts.find((c) => c.contact_type === 'phone');
       if (firstMobile) {
         setCallForm((f) => ({ ...f, contact_id: f.contact_id || firstMobile.id }));
         setOutContactId((cur) => cur || firstMobile.id);
@@ -274,7 +336,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         offlineLabel: 'إضافة جهة اتصال',
         body: JSON.stringify(ctForm),
       });
-      setCtForm({ contact_type: 'phone', value: '', owner_name: '', owner_role: '', whatsapp_consent: false });
+      setCtForm({ contact_type: 'phone', value: '', owner_name: '', owner_role: '', linkedin_url: '', whatsapp_consent: false });
       setShowAddContact(false);
       if (isQueuedResult(res)) {
         showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
@@ -299,6 +361,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   };
 
   const handleLogCall = async () => {
+    const loggedOutcome = callForm.outcome;
     try {
       const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/calls`, {
         method: 'POST',
@@ -315,6 +378,15 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         whatsapp_consent: false,
         notes: '',
       });
+      if (loggedOutcome === 'send_email') {
+        const afterCallTpl = templates.find((t) => t.stage === 'after_call');
+        if (afterCallTpl) setOutTemplateId(afterCallTpl.id);
+        setPostCallSuggestion({ label: 'طلبوا إرسال إيميل — اضغط لإرسال السيرة الذاتية الآن (قالب بعد المكالمة)', tab: 'outreach' });
+      } else if (loggedOutcome === 'visit_welcomed') {
+        setPostCallSuggestion({ label: 'رحّبوا بالزيارة! اضغط هنا عند وصولك لتسجيل الزيارة فوراً', tab: 'visit' });
+      } else {
+        setPostCallSuggestion(null);
+      }
       setSubTab('overview');
       if (isQueuedResult(res)) {
         showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
@@ -625,6 +697,32 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         })}
       </div>
 
+      {/* Smart post-call jump banner */}
+      {postCallSuggestion && (
+        <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-900 dark:text-teal-200">
+          <span className="font-medium">{postCallSuggestion.label}</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSubTab(postCallSuggestion.tab);
+                setPostCallSuggestion(null);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-teal-700 text-white font-medium"
+            >
+              انتقل الآن
+            </button>
+            <button
+              type="button"
+              onClick={() => setPostCallSuggestion(null)}
+              className="px-2 py-1.5 text-stone-500"
+            >
+              إغلاق
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* SUBTAB 1: OVERVIEW (Doorstep Brief + Contacts + Info + Timeline + Provenance) */}
       {subTab === 'overview' && (
         <div className="space-y-4">
@@ -803,6 +901,13 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                     className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
                   />
                 </div>
+                <input
+                  dir="ltr"
+                  placeholder="رابط LinkedIn للشخص (اختياري)"
+                  value={ctForm.linkedin_url}
+                  onChange={(e) => setCtForm({ ...ctForm, linkedin_url: e.target.value })}
+                  className="w-full h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                />
                 {ctForm.contact_type === 'phone' && (
                   <label className="flex items-center gap-2 text-xs">
                     <input
@@ -844,9 +949,21 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-stone-500">
-                        {ct.owner_name || 'عام'}{ct.owner_role ? ` (${ct.owner_role})` : ''}
-                        {ct.source_type ? ` · المصدر: ${ct.source_type}` : ''}
+                      <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-x-2">
+                        <span>
+                          {ct.owner_name || 'عام'}{ct.owner_role ? ` (${ct.owner_role})` : ''}
+                          {ct.source_type ? ` · المصدر: ${ct.source_type}` : ''}
+                        </span>
+                        {ct.linkedin_url && (
+                          <a
+                            href={ct.linkedin_url.startsWith('http') ? ct.linkedin_url : `https://${ct.linkedin_url}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-sky-700 dark:text-sky-400 underline"
+                          >
+                            LinkedIn ↗
+                          </a>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -883,9 +1000,27 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             )}
           </section>
 
-          {/* Editable District / Address / Notes */}
+          {/* Editable District / Address / Notes with explicit Save button */}
           <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
-            <h3 className="font-bold text-sm">بيانات وملاحظات</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm">بيانات وملاحظات</h3>
+              <button
+                type="button"
+                disabled={infoSaving || !infoDirty}
+                onClick={async () => {
+                  setInfoSaving(true);
+                  await patchCompany(
+                    { specialty: infoForm.specialty, address: infoForm.address, notes: infoForm.notes },
+                    'تم حفظ البيانات والملاحظات ✓'
+                  );
+                  setInfoDirty(false);
+                  setInfoSaving(false);
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-40 text-white text-xs font-medium"
+              >
+                {infoSaving ? 'جارٍ الحفظ...' : infoDirty ? 'حفظ التعديلات *' : 'محفوظ ✓'}
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-stone-500 mb-1">الحي</label>
@@ -901,10 +1036,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               <div>
                 <label className="block text-xs text-stone-500 mb-1">التخصص / النشاط</label>
                 <input
-                  defaultValue={company.specialty ?? ''}
-                  onBlur={(e) => {
-                    if (e.target.value !== (company.specialty ?? '')) patchCompany({ specialty: e.target.value }, 'تم حفظ التخصص');
-                  }}
+                  value={infoForm.specialty}
+                  onChange={(e) => { setInfoForm({ ...infoForm, specialty: e.target.value }); setInfoDirty(true); }}
                   placeholder="مثلاً: SaaS / تطبيقات / ERP"
                   className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
                 />
@@ -913,10 +1046,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             <div>
               <label className="block text-xs text-stone-500 mb-1">العنوان</label>
               <input
-                defaultValue={company.address ?? ''}
-                onBlur={(e) => {
-                  if (e.target.value !== (company.address ?? '')) patchCompany({ address: e.target.value }, 'تم حفظ العنوان');
-                }}
+                value={infoForm.address}
+                onChange={(e) => { setInfoForm({ ...infoForm, address: e.target.value }); setInfoDirty(true); }}
                 className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
               />
             </div>
@@ -924,10 +1055,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               <label className="block text-xs text-stone-500 mb-1">ملاحظات</label>
               <textarea
                 rows={3}
-                defaultValue={company.notes ?? ''}
-                onBlur={(e) => {
-                  if (e.target.value !== (company.notes ?? '')) patchCompany({ notes: e.target.value }, 'تم حفظ الملاحظات');
-                }}
+                value={infoForm.notes}
+                onChange={(e) => { setInfoForm({ ...infoForm, notes: e.target.value }); setInfoDirty(true); }}
                 className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
               />
             </div>
@@ -1323,32 +1452,60 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               onChange={(e) => setIvForm({ ...ivForm, feedback: e.target.value })}
               className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
             />
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await apiFetchWithOfflineQueue(`/api/companies/${companyId}/interviews`, {
-                    method: 'POST',
-                    offlineLabel: 'تسجيل مقابلة',
-                    body: JSON.stringify({
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const payload = {
                       ...ivForm,
                       scheduled_at: ivForm.scheduled_at ? new Date(ivForm.scheduled_at).toISOString() : null,
-                    }),
-                  });
-                  setIvForm({
-                    stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
-                    interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
-                  });
-                  showToast('تم حفظ المقابلة ✓');
-                  await loadAll();
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
-                }
-              }}
-              className="w-full touch-target rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-medium text-sm"
-            >
-              حفظ المقابلة
-            </button>
+                    };
+                    if (editingInterviewId) {
+                      await apiFetchWithOfflineQueue(`/api/interviews/${editingInterviewId}`, {
+                        method: 'PATCH',
+                        offlineLabel: 'تعديل مقابلة',
+                        body: JSON.stringify(payload),
+                      });
+                      showToast('تم تحديث المقابلة ✓');
+                    } else {
+                      await apiFetchWithOfflineQueue(`/api/companies/${companyId}/interviews`, {
+                        method: 'POST',
+                        offlineLabel: 'تسجيل مقابلة',
+                        body: JSON.stringify(payload),
+                      });
+                      showToast('تم حفظ المقابلة ✓');
+                    }
+                    setEditingInterviewId(null);
+                    setIvForm({
+                      stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
+                      interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
+                    });
+                    await loadAll();
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
+                  }
+                }}
+                className="flex-1 touch-target rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-medium text-sm"
+              >
+                {editingInterviewId ? 'تحديث المقابلة' : 'حفظ المقابلة'}
+              </button>
+              {editingInterviewId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingInterviewId(null);
+                    setIvForm({
+                      stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
+                      interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
+                    });
+                  }}
+                  className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium"
+                >
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
           </div>
 
           {(data.interviews?.length ?? 0) > 0 && (
@@ -1386,6 +1543,49 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                             <span>.ics</span>
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingInterviewId(iv.id);
+                            setIvForm({
+                              stage: iv.stage,
+                              scheduled_at: iv.scheduled_at
+                                ? (() => {
+                                    const dt = new Date(iv.scheduled_at!);
+                                    const local = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000);
+                                    return local.toISOString().slice(0, 16);
+                                  })()
+                                : '',
+                              meeting_url: iv.meeting_url ?? '',
+                              location: iv.location ?? '',
+                              interviewers: iv.interviewers ?? '',
+                              salary_range: iv.salary_range ?? '',
+                              outcome: iv.outcome,
+                              feedback: iv.feedback ?? '',
+                              notes: iv.notes ?? '',
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-stone-800 text-xs font-medium hover:bg-stone-200 dark:hover:bg-stone-700"
+                        >
+                          تعديل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!confirm('حذف هذه المقابلة؟')) return;
+                            try {
+                              await apiFetch(`/api/interviews/${iv.id}`, { method: 'DELETE' });
+                              showToast('تم حذف المقابلة ✓');
+                              await loadAll();
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'فشل حذف المقابلة');
+                            }
+                          }}
+                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          aria-label="حذف المقابلة"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                     <div className="text-xs text-stone-500">

@@ -34,6 +34,9 @@ interface CountItem {
 interface DistrictItem {
   district: string;
   count: number;
+  contacted?: number;
+  visited?: number;
+  coverage_pct?: number;
 }
 
 interface NormalizedStats {
@@ -107,7 +110,13 @@ function normalizeStatsResponse(raw: Record<string, unknown> | null): Normalized
         const name = String(rec.district ?? rec.name ?? '').trim();
         const count = Number(rec.count ?? rec.total ?? 0);
         if (name && count > 0) {
-          topDistricts.push({ district: name, count });
+          topDistricts.push({
+            district: name,
+            count,
+            contacted: Number(rec.contacted ?? 0),
+            visited: Number(rec.visited ?? 0),
+            coverage_pct: Number(rec.coverage_pct ?? 0),
+          });
         }
       }
     }
@@ -302,13 +311,6 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
           : key === 'hopeless'
             ? 'bg-red-500'
             : 'bg-amber-500',
-  }));
-
-  const districtItems: CountItem[] = (stats?.topDistricts ?? []).slice(0, 10).map((d) => ({
-    key: d.district,
-    label: d.district,
-    count: d.count,
-    barClass: 'bg-teal-600 dark:bg-teal-500',
   }));
 
   const whatsappCount = stats?.messagesByChannel.whatsapp ?? 0;
@@ -579,19 +581,45 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
         </section>
       </div>
 
-      {/* Top Jeddah Districts */}
+      {/* District Coverage Matrix */}
       <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 sm:p-5 space-y-4">
-        <h3 className="font-bold text-sm flex items-center gap-2">
-          <MapPin className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-          <span>أكثر أحياء جدة نشاطاً</span>
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-sm flex items-center gap-2">
+            <MapPin className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>مصفوفة تغطية أحياء جدة</span>
+          </h3>
+          <span className="text-[11px] text-stone-500">نسبة التواصل من إجمالي شركات الحي</span>
+        </div>
         {loading ? (
           <div className="h-36 rounded-xl bg-stone-100 dark:bg-stone-800 animate-pulse" />
+        ) : (stats?.topDistricts.length ?? 0) === 0 ? (
+          <p className="text-sm text-stone-500 dark:text-stone-400 py-4 text-center">
+            لا توجد أحياء محددة للشركات بعد.
+          </p>
         ) : (
-          <HorizontalBarList
-            items={districtItems}
-            emptyText="لا توجد أحياء محددة للشركات بعد."
-          />
+          <div className="space-y-3">
+            {(stats?.topDistricts ?? []).map((d) => {
+              const pct = d.coverage_pct ?? 0;
+              return (
+                <div key={d.district} className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                    <span className="font-semibold text-stone-800 dark:text-stone-100">{d.district}</span>
+                    <span className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                      <strong className="text-teal-700 dark:text-teal-400">{pct}%</strong>
+                      {' · '}تواصل: {d.contacted ?? 0}/{d.count}
+                      {' · '}زيارة: {d.visited ?? 0}
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-stone-100 dark:bg-stone-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-teal-600 dark:bg-teal-500 transition-all duration-300"
+                      style={{ width: `${Math.max(pct > 0 ? 4 : 0, Math.min(100, pct))}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </section>
     </div>

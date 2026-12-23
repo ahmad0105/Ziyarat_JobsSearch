@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from './api';
 
 const STORAGE_KEY = 'ziyarat_offline_queue_v1';
+const FAILED_STORAGE_KEY = 'ziyarat_offline_failed_v1';
 
 export type QueueableMethod = 'POST' | 'PATCH' | 'PUT';
 
@@ -14,6 +15,8 @@ export interface OfflineAction {
   label?: string;
   createdAt: string;
   retries: number;
+  lastError?: string;
+  statusCode?: number;
 }
 
 export interface FlushResult {
@@ -87,6 +90,52 @@ function createActionId(): string {
     return crypto.randomUUID();
   }
   return `offline_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function readFailed(): OfflineAction[] {
+  try {
+    const raw = localStorage.getItem(FAILED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OfflineAction[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFailed(items: OfflineAction[]): void {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(FAILED_STORAGE_KEY);
+    } else {
+      localStorage.setItem(FAILED_STORAGE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // storage full
+  }
+  notifyListeners();
+}
+
+export function getFailedActions(): OfflineAction[] {
+  return readFailed();
+}
+
+export function discardFailedAction(id: string): void {
+  writeFailed(readFailed().filter((a) => a.id !== id));
+}
+
+export function retryFailedAction(id: string): void {
+  const failed = readFailed();
+  const item = failed.find((a) => a.id === id);
+  if (!item) return;
+  writeFailed(failed.filter((a) => a.id !== id));
+  const queue = readQueue();
+  queue.push({ ...item, lastError: undefined, statusCode: undefined, retries: 0 });
+  writeQueue(queue);
+}
+
+export function clearFailedActions(): void {
+  writeFailed([]);
 }
 
 export function getPendingCount(): number {
@@ -169,8 +218,18 @@ export async function flushOfflineQueue(): Promise<FlushResult> {
         if (res.ok) {
           synced += 1;
         } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          // Permanent client error — drop from queue so subsequent actions aren't blocked
+          // Permanent client error — surface to user instead of silently dropping
           failed += 1;
+          let errDetail = `خطأ ${res.status}`;
+          try {
+            const errJson = (await res.json()) as { error?: string };
+            if (errJson?.error) errDetail = errJson.error;
+          } catch {
+            // keep status code
+          }
+          const curFailed = readFailed();
+          curFailed.push({ ...action, statusCode: res.status, lastError: errDetail });
+          writeFailed(curFailed);
         } else {
           // Transient server error — keep for retry
           failed += 1;
@@ -255,6 +314,7 @@ export async function apiFetchWithOfflineQueue<T>(
 
 export function useOfflineQueue() {
   const [pendingCount, setPendingCount] = useState<number>(() => getPendingCount());
+  const [failedActions, setFailedActions] = useState<OfflineAction[]>(() => getFailedActions());
   const [syncing, setSyncing] = useState(false);
   const [lastSyncMessage, setLastSyncMessage] = useState<string | null>(null);
 
@@ -268,12 +328,13 @@ export function useOfflineQueue() {
     try {
       const result = await flushOfflineQueue();
       setPendingCount(result.remaining);
-      if (result.synced > 0 && result.remaining === 0) {
+      setFailedActions(getFailedActions());
+      if (result.synced > 0 && result.remaining === 0 && getFailedActions().length === 0) {
         setLastSyncMessage(`تمت مزامنة ${result.synced} عملية بنجاح`);
       } else if (result.synced > 0 && result.remaining > 0) {
         setLastSyncMessage(`تمت مزامنة ${result.synced} عملية، وتبقى ${result.remaining}`);
       } else if (result.failed > 0) {
-        setLastSyncMessage('تعذرت مزامنة بعض العمليات، سيتم المحاولة عند تحسن الاتصال');
+        setLastSyncMessage('تعذرت مزامنة بعض العمليات — راجع التنبيه أعلاه');
       }
     } finally {
       setSyncing(false);
@@ -283,11 +344,13 @@ export function useOfflineQueue() {
   useEffect(() => {
     const unsubscribe = subscribeOfflineQueue(() => {
       setPendingCount(getPendingCount());
+      setFailedActions(getFailedActions());
     });
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY) {
+      if (e.key === STORAGE_KEY || e.key === FAILED_STORAGE_KEY) {
         setPendingCount(getPendingCount());
+        setFailedActions(getFailedActions());
       }
     };
 
@@ -320,8 +383,14 @@ export function useOfflineQueue() {
 
   return {
     pendingCount,
+    failedActions,
     syncing,
     lastSyncMessage,
     syncNow,
+    retryFailed: (id: string) => {
+      retryFailedAction(id);
+      void syncNow();
+    },
+    discardFailed: (id: string) => discardFailedAction(id),
   };
 }
