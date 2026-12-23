@@ -172,6 +172,7 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   const mapElRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<GMapInstance | null>(null);
   const markersRef = useRef<GMarkerInstance[]>([]);
+  const userMarkersRef = useRef<GMarkerInstance[]>([]);
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [zoomLevel, setZoomLevel] = useState(12);
@@ -285,10 +286,55 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
       idleListener.remove();
       markersRef.current.forEach((m) => m.setMap(null));
       markersRef.current = [];
+      userMarkersRef.current.forEach((m) => m.setMap(null));
+      userMarkersRef.current = [];
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapsReady]);
+
+  // Render blue dot marker for user's current location
+  useEffect(() => {
+    const map = mapRef.current;
+    const gmaps = (window as GWindow).google?.maps;
+    if (!mapsReady || !map || !gmaps) return;
+
+    userMarkersRef.current.forEach((m) => m.setMap(null));
+    userMarkersRef.current = [];
+
+    if (!userPos) return;
+
+    const halo = new gmaps.Marker({
+      position: userPos,
+      map,
+      clickable: false,
+      icon: {
+        path: gmaps.SymbolPath.CIRCLE,
+        scale: 20,
+        fillColor: '#2563eb',
+        fillOpacity: 0.18,
+        strokeColor: '#2563eb',
+        strokeOpacity: 0.35,
+        strokeWeight: 1,
+      },
+      zIndex: 998,
+    });
+    const dot = new gmaps.Marker({
+      position: userPos,
+      map,
+      icon: {
+        path: gmaps.SymbolPath.CIRCLE,
+        scale: 7.5,
+        fillColor: '#2563eb',
+        fillOpacity: 1,
+        strokeColor: '#ffffff',
+        strokeWeight: 2.5,
+      },
+      title: 'موقعي الحالي',
+      zIndex: 999,
+    });
+    userMarkersRef.current.push(halo, dot);
+  }, [mapsReady, userPos]);
 
   // Render clustered markers on Google Map
   useEffect(() => {
@@ -384,6 +430,15 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
+  };
+
+  const handleFocusOnMap = (comp: Company) => {
+    setSelected(comp);
+    if (mapRef.current && comp.lat !== null && comp.lng !== null) {
+      mapRef.current.panTo({ lat: comp.lat, lng: comp.lng });
+      mapRef.current.setZoom(16);
+      mapElRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   };
 
   return (
@@ -510,8 +565,8 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
               </div>
             )}
 
-            {/* Legend */}
-            <div className="absolute top-3 right-3 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 border border-stone-200 dark:border-stone-800 shadow-sm flex items-center gap-3 text-[11px]">
+            {/* Legend (moved left so it never overlaps fullscreen control) */}
+            <div className="absolute top-3 left-3 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 text-stone-800 dark:text-stone-100 border border-stone-200 dark:border-stone-700 shadow-sm flex items-center gap-3 text-[11px] font-medium">
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> فئة A
               </span>
@@ -521,7 +576,28 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-teal-700" /> تجمع
               </span>
+              {userPos && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600" /> موقعي
+                </span>
+              )}
             </div>
+
+            {/* Prominent Floating Locate-Me Button on the Map */}
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              disabled={geoLoading}
+              aria-label="تحديد موقعي على الخريطة"
+              className={`absolute bottom-8 right-3 z-10 touch-target px-3.5 rounded-xl shadow-md border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                userPos
+                  ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700'
+                  : 'bg-white dark:bg-stone-900 text-teal-800 dark:text-teal-300 border-stone-300 dark:border-stone-700 hover:bg-teal-50 dark:hover:bg-stone-800'
+              }`}
+            >
+              <LocateFixed className={`w-4 h-4 ${geoLoading ? 'animate-pulse' : ''}`} />
+              <span>{geoLoading ? 'جارٍ التحديد...' : userPos ? 'موقعي ✓' : 'حدد موقعي'}</span>
+            </button>
           </div>
 
           {/* Selected Company Info Card */}
@@ -591,51 +667,56 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
           )}
         </div>
       ) : (
-        <div className="space-y-4">
-          {/* Fallback notice when env key is missing */}
-          <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
-              <MapPin className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="font-bold text-sm">خريطة Google غير مفعلة</h3>
-              <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                للتفعيل، أضف <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">VITE_GOOGLE_MAPS_API_KEY</code> في ملف <code dir="ltr">.env</code> ثم أعد البناء والنشر.
-              </p>
-            </div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+            <MapPin className="w-5 h-5" />
           </div>
+          <div className="space-y-1">
+            <h3 className="font-bold text-sm">خريطة Google غير مفعلة</h3>
+            <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+              للتفعيل، أضف <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">VITE_GOOGLE_MAPS_API_KEY</code> في ملف <code dir="ltr">.env</code> ثم أعد البناء والنشر.
+            </p>
+          </div>
+        </div>
+      )}
 
-          {/* Fallback List of Nearest Geocoded Companies */}
+      {/* Full List of Companies Below the Map (always visible, sorted by distance) */}
+      <section className="space-y-2.5 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-sm sm:text-base text-stone-800 dark:text-stone-100">
+            الشركات على الخريطة ({nearestList.length})
+          </h3>
+          <span className="text-[11px] text-stone-500 dark:text-stone-400">
+            {userPos ? 'مرتبة من الأقرب لموقعك الحالي' : 'مرتبة من وسط جدة — اضغط «حدد موقعي» للترتيب حسب مكانك'}
+          </span>
+        </div>
+
+        {loading ? (
+          <div className="space-y-2">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+            ))}
+          </div>
+        ) : nearestList.length === 0 ? (
+          <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
+            لا توجد شركات بإحداثيات جغرافية مطابقة للفلاتر الحالية.
+          </div>
+        ) : (
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm text-stone-700 dark:text-stone-200">
-                أقرب الشركات المحددة جغرافياً ({nearestList.length})
-              </h3>
-              <span className="text-[11px] text-stone-500">
-                {userPos ? 'مرتبة حسب موقعك الحالي' : 'مرتبة من وسط جدة'}
-              </span>
-            </div>
-
-            {loading ? (
-              <div className="space-y-2">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="h-20 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
-                ))}
-              </div>
-            ) : nearestList.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
-                لا توجد شركات بإحداثيات جغرافية مطابقة للفلاتر الحالية.
-              </div>
-            ) : (
-              nearestList.slice(0, 30).map(({ company: comp, distanceKm }) => (
-                <div
-                  key={comp.id}
-                  className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3"
-                >
+            {nearestList.map(({ company: comp, distanceKm }) => (
+              <div
+                key={comp.id}
+                className={`p-4 rounded-2xl bg-white dark:bg-stone-900 border transition-colors space-y-3 ${
+                  selected?.id === comp.id
+                    ? 'border-teal-600 ring-2 ring-teal-500/20'
+                    : 'border-stone-200 dark:border-stone-800'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
                   <button
                     type="button"
                     onClick={() => onOpenCompany(comp.id)}
-                    className="flex-1 min-w-0 text-right space-y-1"
+                    className="flex-1 min-w-0 text-right space-y-1.5"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span
@@ -647,42 +728,93 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
                       >
                         فئة {comp.company_class}
                       </span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold">
                         {distanceKm} كم
                       </span>
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
                         {PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}
                       </span>
-                    </div>
-                    <h4 className="font-bold text-sm truncate">{comp.name_display}</h4>
-                    <div className="text-xs text-stone-500 dark:text-stone-400 flex flex-wrap items-center gap-2">
-                      <span>{comp.district || comp.address || 'جدة'}</span>
-                      {comp.primary_phone && comp.primary_phone_type && (
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[comp.primary_phone_type].badge}`}>
-                          {PHONE_TYPE_LABELS[comp.primary_phone_type].ar}
+                      {comp.has_developers === 'yes' && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
+                          لديهم مطورون
                         </span>
                       )}
                     </div>
-                  </button>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${comp.lat},${comp.lng}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="touch-target px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1"
-                    >
-                      <Navigation className="w-3.5 h-3.5" />
-                      <span>اتجاهات</span>
-                      <ExternalLink className="w-3 h-3 opacity-80" />
-                    </a>
-                  </div>
+                    <h4 className="font-bold text-sm sm:text-base leading-snug">{comp.name_display}</h4>
+
+                    <div className="text-xs text-stone-500 dark:text-stone-400 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>{comp.district ? `حي ${comp.district}` : comp.address || 'جدة'}</span>
+                        {comp.district && comp.address && <span className="truncate max-w-full">· {comp.address}</span>}
+                        {(comp.specialty || comp.category) && <span>· {comp.specialty || comp.category}</span>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        {comp.primary_phone && (
+                          <span className="inline-flex items-center gap-1" dir="ltr">
+                            <span>{comp.primary_phone}</span>
+                            {comp.primary_phone_type && (
+                              <span
+                                dir="rtl"
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[comp.primary_phone_type].badge}`}
+                              >
+                                {PHONE_TYPE_LABELS[comp.primary_phone_type].ar}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        {comp.primary_email && (
+                          <span dir="ltr" className="truncate">{comp.primary_email}</span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
                 </div>
-              ))
-            )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-100 dark:border-stone-800">
+                  {effectiveKey && (
+                    <button
+                      type="button"
+                      onClick={() => handleFocusOnMap(comp)}
+                      className="touch-target px-3 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                      <span>على الخريطة</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenCompany(comp.id)}
+                    className="touch-target px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>التفاصيل</span>
+                  </button>
+                  {comp.primary_phone && (
+                    <a
+                      href={`tel:${comp.primary_phone}`}
+                      className="touch-target px-3 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>اتصال</span>
+                    </a>
+                  )}
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${comp.lat},${comp.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-800 hover:bg-stone-50 dark:hover:bg-stone-800 text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <Navigation className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>اتجاهات</span>
+                    <ExternalLink className="w-3 h-3 opacity-70" />
+                  </a>
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
-      )}
+        )}
+      </section>
     </div>
   );
 }
