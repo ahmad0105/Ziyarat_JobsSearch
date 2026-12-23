@@ -54,6 +54,7 @@ export function CvPage() {
   };
 
   const getPublicUrl = (token: string) => `${window.location.origin}/cv/${token}`;
+  const getSelfPreviewUrl = (token: string) => `${window.location.origin}/cv/${token}?self=1`;
 
   const handleCopy = async (cv: CvVersion) => {
     await navigator.clipboard.writeText(getPublicUrl(cv.share_token));
@@ -62,9 +63,10 @@ export function CvPage() {
   };
 
   const handleShareFile = async (cv: CvVersion) => {
-    const url = getPublicUrl(cv.share_token);
+    const publicUrl = getPublicUrl(cv.share_token);
     try {
-      const res = await fetch(url);
+      // Fetch with ?self=1 so sharing your own file never inflates recruiter view stats
+      const res = await fetch(getSelfPreviewUrl(cv.share_token));
       const blob = await res.blob();
       const file = new File([blob], cv.filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -72,7 +74,7 @@ export function CvPage() {
         return;
       }
       if (navigator.share) {
-        await navigator.share({ title: cv.label, url });
+        await navigator.share({ title: cv.label, url: publicUrl });
         return;
       }
       await handleCopy(cv);
@@ -242,7 +244,7 @@ export function CvPage() {
                 </button>
                 {cv.is_revoked === 0 && (
                   <a
-                    href={getPublicUrl(cv.share_token)}
+                    href={getSelfPreviewUrl(cv.share_token)}
                     target="_blank"
                     rel="noreferrer"
                     className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-1.5"

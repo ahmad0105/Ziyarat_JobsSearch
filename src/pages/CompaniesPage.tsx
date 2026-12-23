@@ -100,6 +100,8 @@ export function CompaniesPage({
       has_developers: 'unknown',
       source_type: 'manual',
       notes: '',
+      lat: null as number | null,
+      lng: null as number | null,
     })
   );
   const [addSaving, setAddSaving] = useState(false);
@@ -229,8 +231,8 @@ export function CompaniesPage({
       website: parsed.website || prev.website,
       cr_number: parsed.crNumber || prev.cr_number,
       district: parsed.district || prev.district,
-      lat: parsed.lat ?? (prev as { lat?: number | null }).lat,
-      lng: parsed.lng ?? (prev as { lng?: number | null }).lng,
+      lat: parsed.lat ?? prev.lat ?? null,
+      lng: parsed.lng ?? prev.lng ?? null,
       notes: parsed.notes,
       source_type: 'manual_paste',
     }));
@@ -252,6 +254,7 @@ export function CompaniesPage({
         name_ar: '', name_en: '', company_class: 'A', district: '', address: '',
         phone: '', email: '', website: '', cr_number: '', specialty: '',
         has_developers: 'unknown', source_type: 'manual', notes: '',
+        lat: null, lng: null,
       });
       setShowAdd(false);
       if (isQueuedResult(res)) {

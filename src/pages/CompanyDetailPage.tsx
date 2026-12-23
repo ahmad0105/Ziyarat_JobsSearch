@@ -225,7 +225,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     setOutBody(renderedBody.text);
     setOutSubject(renderedSubj.text);
     setOutMissing(Array.from(new Set([...renderedBody.missingVars, ...renderedSubj.missingVars])));
-  }, [outTemplateId, outCvId, outContactName, outActivity, data, templates, cvs, profile]);
+  }, [outTemplateId, outCvId, outContactName, outActivity, data, templates, cvs, profile, companyId]);
 
   const patchCompany = async (patch: Record<string, unknown>, msg?: string) => {
     try {
@@ -375,7 +375,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       return;
     }
     // Block sending if any variable placeholder remains empty
-    if (outMissing.length > 0 || /\{(contact_name|company_name|activity|my_name|cv_link)\}/.test(outBody)) {
+    if (outMissing.length > 0 || /\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/.test(outBody)) {
       alert('لا يمكن الإرسال: توجد متغيرات فارغة في الرسالة (تأكد من اسمك، اسم الشخص، النشاط، ورابط السيرة الذاتية).');
       return;
     }

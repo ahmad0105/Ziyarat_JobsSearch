@@ -41,30 +41,39 @@ app.get('/cv/:token', async (c) => {
     return c.text('CV link not found or revoked', 404);
   }
 
-  // Record view (with bot/preview detection & safe company_id lookup)
-  const rawCompanyId = c.req.query('c')?.trim() || null;
-  const ua = (c.req.header('user-agent') || '').slice(0, 240);
-  const isBot = !ua || BOT_UA_RE.test(ua) || c.req.method === 'HEAD' ? 1 : 0;
-  const viewId = crypto.randomUUID();
-  const viewedAt = new Date().toISOString();
+  // Skip analytics for self-preview/share (?self=1), HEAD probes, and continuation Range chunks (start > 0)
+  const isSelf = c.req.query('self') === '1';
+  const rangeHeader = c.req.header('range') || '';
+  const rangeMatch = rangeHeader.match(/bytes=(\d+)-/i);
+  const isContinuationRange = Boolean(rangeMatch && Number.parseInt(rangeMatch[1], 10) > 0);
+  const shouldLogView = !isSelf && c.req.method !== 'HEAD' && !isContinuationRange;
 
-  const recordView = async () => {
-    try {
-      await c.env.DB.prepare(
-        `INSERT INTO cv_views (id, cv_id, company_id, viewed_at, user_agent, is_bot)
-         VALUES (?, ?, (SELECT id FROM companies WHERE id = ?), ?, ?, ?)`
-      )
-        .bind(viewId, row.id, rawCompanyId, viewedAt, ua || null, isBot)
-        .run();
-    } catch {
-      // Never block CV delivery if analytics insert fails
+  if (shouldLogView) {
+    // Record view (with bot/preview detection & safe company_id lookup)
+    const rawCompanyId = c.req.query('c')?.trim() || null;
+    const ua = (c.req.header('user-agent') || '').slice(0, 240);
+    const isBot = !ua || BOT_UA_RE.test(ua) ? 1 : 0;
+    const viewId = crypto.randomUUID();
+    const viewedAt = new Date().toISOString();
+
+    const recordView = async () => {
+      try {
+        await c.env.DB.prepare(
+          `INSERT INTO cv_views (id, cv_id, company_id, viewed_at, user_agent, is_bot)
+           VALUES (?, ?, (SELECT id FROM companies WHERE id = ?), ?, ?, ?)`
+        )
+          .bind(viewId, row.id, rawCompanyId, viewedAt, ua || null, isBot)
+          .run();
+      } catch {
+        // Never block CV delivery if analytics insert fails
+      }
+    };
+
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+      c.executionCtx.waitUntil(recordView());
+    } else {
+      await recordView();
     }
-  };
-
-  if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
-    c.executionCtx.waitUntil(recordView());
-  } else {
-    await recordView();
   }
 
   const bytes = row.pdf_blob instanceof ArrayBuffer ? new Uint8Array(row.pdf_blob) : new Uint8Array(row.pdf_blob);
