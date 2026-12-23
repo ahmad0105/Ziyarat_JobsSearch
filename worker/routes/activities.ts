@@ -9,6 +9,12 @@ const VALID_CALL_OUTCOMES = new Set([
 const VALID_VISIT_OUTCOMES = new Set([
   'interested', 'no_openings', 'hopeless', 'visit_later', 'worth_researching',
 ]);
+const VALID_INTERVIEW_STAGES = new Set([
+  'hr', 'technical', 'system_design', 'live_coding', 'final', 'offer',
+]);
+const VALID_INTERVIEW_OUTCOMES = new Set([
+  'scheduled', 'passed', 'rejected', 'offer', 'cancelled',
+]);
 
 // Max 200KB photo (base64 data URL is ~1.37x raw bytes => ~280,000 chars)
 const MAX_PHOTO_CHARS = 285_000;
@@ -20,28 +26,50 @@ function nowIso(): string {
 // --- Today Dashboard ---
 activitiesRouter.get('/today', async (c) => {
   const db = c.env.DB;
-  // End of today in Asia/Riyadh (UTC+3)
+  // Start & end of today in Asia/Riyadh (UTC+3)
   const riyadhNow = new Date(Date.now() + 3 * 3600 * 1000);
+  const startOfTodayRiyadh = new Date(
+    Date.UTC(riyadhNow.getUTCFullYear(), riyadhNow.getUTCMonth(), riyadhNow.getUTCDate(), 0, 0, 0) - 3 * 3600 * 1000
+  ).toISOString();
   const endOfTodayRiyadh = new Date(
     Date.UTC(riyadhNow.getUTCFullYear(), riyadhNow.getUTCMonth(), riyadhNow.getUTCDate(), 23, 59, 59) - 3 * 3600 * 1000
   ).toISOString();
 
-  const [followUpsRes, scheduledRes, statsRes, recentCallsRes, recentVisitsRes] = await db.batch([
+  const [
+    followUpsRes,
+    scheduledRes,
+    statsRes,
+    recentCallsRes,
+    recentVisitsRes,
+    interviewsRes,
+    dailyProgressRes,
+    targetsRes,
+    missingNextRes,
+  ] = await db.batch([
     db
       .prepare(
-        `SELECT id, name_display, company_class, district, pipeline_status, next_follow_up_at, last_contact_at
-         FROM companies
-         WHERE company_class != 'excluded' AND do_not_contact = 0
-           AND next_follow_up_at IS NOT NULL AND next_follow_up_at <= ?
-         ORDER BY next_follow_up_at ASC LIMIT 30`
+        `SELECT c.id, c.name_display, c.company_class, c.district, c.pipeline_status,
+                c.hiring_stage, c.access_type, c.next_follow_up_at, c.last_contact_at,
+                (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+                 ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone,
+                (SELECT cc.phone_type FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+                 ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone_type
+         FROM companies c
+         WHERE c.company_class != 'excluded' AND c.do_not_contact = 0
+           AND COALESCE(c.hiring_stage, 'none') NOT IN ('rejected', 'dormant', 'hired')
+           AND c.next_follow_up_at IS NOT NULL AND c.next_follow_up_at <= ?
+         ORDER BY c.next_follow_up_at ASC LIMIT 30`
       )
       .bind(endOfTodayRiyadh),
     db
       .prepare(
-        `SELECT id, name_display, company_class, district, address, lat, lng, next_follow_up_at
-         FROM companies
-         WHERE company_class != 'excluded' AND pipeline_status = 'visit_scheduled'
-         ORDER BY COALESCE(next_follow_up_at, updated_at) ASC LIMIT 20`
+        `SELECT c.id, c.name_display, c.company_class, c.district, c.address, c.lat, c.lng,
+                c.access_type, c.work_hours, c.hub_building, c.next_follow_up_at,
+                (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+                 ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone
+         FROM companies c
+         WHERE c.company_class != 'excluded' AND c.pipeline_status = 'visit_scheduled'
+         ORDER BY COALESCE(c.next_follow_up_at, c.updated_at) ASC LIMIT 20`
       ),
     db.prepare(`
       SELECT
@@ -52,7 +80,8 @@ activitiesRouter.get('/today', async (c) => {
         SUM(CASE WHEN pipeline_status = 'called' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_called,
         SUM(CASE WHEN pipeline_status = 'visit_scheduled' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_scheduled,
         SUM(CASE WHEN pipeline_status = 'visited' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_visited,
-        SUM(CASE WHEN pipeline_status = 'follow_up' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_followup
+        SUM(CASE WHEN pipeline_status = 'follow_up' AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_followup,
+        SUM(CASE WHEN hiring_stage IN ('interview', 'tech_test', 'offer') AND company_class != 'excluded' THEN 1 ELSE 0 END) as st_interviewing
       FROM companies
     `),
     db.prepare(
@@ -65,15 +94,146 @@ activitiesRouter.get('/today', async (c) => {
        FROM visits v JOIN companies c ON c.id = v.company_id
        ORDER BY v.visited_at DESC LIMIT 8`
     ),
+    db.prepare(
+      `SELECT i.*, c.name_display as company_name, c.district
+       FROM interviews i JOIN companies c ON c.id = i.company_id
+       WHERE i.outcome = 'scheduled'
+       ORDER BY COALESCE(i.scheduled_at, i.created_at) ASC LIMIT 15`
+    ),
+    db
+      .prepare(
+        `SELECT
+          (SELECT COUNT(*) FROM calls WHERE called_at >= ?) as calls_today,
+          (SELECT COUNT(*) FROM visits WHERE visited_at >= ?) as visits_today,
+          (SELECT COUNT(*) FROM messages WHERE sent_at >= ?) as messages_today`
+      )
+      .bind(startOfTodayRiyadh, startOfTodayRiyadh, startOfTodayRiyadh),
+    db.prepare(`SELECT value FROM settings WHERE key = 'daily_targets'`),
+    db.prepare(
+      `SELECT COUNT(*) as cnt FROM companies
+       WHERE company_class != 'excluded' AND do_not_contact = 0
+         AND pipeline_status IN ('called', 'visited', 'follow_up')
+         AND COALESCE(hiring_stage, 'none') NOT IN ('rejected', 'dormant', 'hired')
+         AND next_follow_up_at IS NULL`
+    ),
   ]);
+
+  let dailyTargets = { calls: 10, visits: 3, followups: 5 };
+  const targetRow = targetsRes.results[0] as { value?: string } | undefined;
+  if (targetRow?.value) {
+    try {
+      dailyTargets = { ...dailyTargets, ...JSON.parse(targetRow.value) };
+    } catch { /* keep default */ }
+  }
 
   return c.json({
     dueFollowUps: followUpsRes.results,
     scheduledVisits: scheduledRes.results,
+    upcomingInterviews: interviewsRes.results,
     stats: statsRes.results[0] ?? {},
+    dailyProgress: dailyProgressRes.results[0] ?? { calls_today: 0, visits_today: 0, messages_today: 0 },
+    dailyTargets,
+    missingNextAction: Number((missingNextRes.results[0] as { cnt?: number })?.cnt ?? 0),
     recentCalls: recentCallsRes.results,
     recentVisits: recentVisitsRes.results,
   });
+});
+
+// --- Snooze or Clear Follow-Up ---
+activitiesRouter.post('/companies/:id/snooze', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<{ days?: number; clear?: boolean }>();
+  const now = nowIso();
+  const nextFollowUp = body.clear
+    ? null
+    : new Date(Date.now() + Math.max(1, Math.min(60, Number(body.days ?? 3))) * 86400 * 1000).toISOString();
+
+  await c.env.DB.prepare(
+    `UPDATE companies SET next_follow_up_at = ?, updated_at = ? WHERE id = ?`
+  )
+    .bind(nextFollowUp, now, companyId)
+    .run();
+
+  return c.json({ ok: true, next_follow_up_at: nextFollowUp });
+});
+
+// --- Interviews CRUD ---
+activitiesRouter.post('/companies/:id/interviews', async (c) => {
+  const companyId = c.req.param('id');
+  const body = await c.req.json<Record<string, unknown>>();
+  const stage = VALID_INTERVIEW_STAGES.has(String(body.stage)) ? String(body.stage) : 'hr';
+  const outcome = VALID_INTERVIEW_OUTCOMES.has(String(body.outcome)) ? String(body.outcome) : 'scheduled';
+
+  const db = c.env.DB;
+  const company = await db.prepare(`SELECT id FROM companies WHERE id = ?`).bind(companyId).first();
+  if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
+
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const scheduledAt = typeof body.scheduled_at === 'string' && body.scheduled_at.trim() ? body.scheduled_at.trim() : null;
+  const meetingUrl = typeof body.meeting_url === 'string' ? body.meeting_url.trim() || null : null;
+  const location = typeof body.location === 'string' ? body.location.trim() || null : null;
+  const interviewers = typeof body.interviewers === 'string' ? body.interviewers.trim() || null : null;
+  const salaryRange = typeof body.salary_range === 'string' ? body.salary_range.trim() || null : null;
+  const feedback = typeof body.feedback === 'string' ? body.feedback.trim() || null : null;
+  const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
+
+  const nextHiringStage =
+    outcome === 'offer' || stage === 'offer'
+      ? 'offer'
+      : outcome === 'rejected'
+        ? 'rejected'
+        : stage === 'live_coding'
+          ? 'tech_test'
+          : 'interview';
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO interviews (
+          id, company_id, stage, scheduled_at, meeting_url, location,
+          interviewers, salary_range, outcome, feedback, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, companyId, stage, scheduledAt, meetingUrl, location, interviewers, salaryRange, outcome, feedback, notes, now, now),
+    db
+      .prepare(
+        `UPDATE companies SET hiring_stage = ?, next_follow_up_at = COALESCE(?, next_follow_up_at), updated_at = ? WHERE id = ?`
+      )
+      .bind(nextHiringStage, scheduledAt, now, companyId),
+  ]);
+
+  const interview = await db.prepare(`SELECT * FROM interviews WHERE id = ?`).bind(id).first();
+  return c.json({ interview, hiring_stage: nextHiringStage }, 201);
+});
+
+activitiesRouter.patch('/interviews/:interviewId', async (c) => {
+  const interviewId = c.req.param('interviewId');
+  const body = await c.req.json<Record<string, unknown>>();
+  const now = nowIso();
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  for (const field of ['stage', 'scheduled_at', 'meeting_url', 'location', 'interviewers', 'salary_range', 'outcome', 'feedback', 'notes'] as const) {
+    if (!(field in body)) continue;
+    if (field === 'stage' && !VALID_INTERVIEW_STAGES.has(String(body[field]))) continue;
+    if (field === 'outcome' && !VALID_INTERVIEW_OUTCOMES.has(String(body[field]))) continue;
+    updates.push(`${field} = ?`);
+    params.push(typeof body[field] === 'string' ? body[field].trim() || null : body[field]);
+  }
+  if (updates.length === 0) return c.json({ ok: true });
+  updates.push(`updated_at = ?`);
+  params.push(now, interviewId);
+
+  await c.env.DB.prepare(`UPDATE interviews SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
+  const interview = await c.env.DB.prepare(`SELECT * FROM interviews WHERE id = ?`).bind(interviewId).first();
+  return c.json({ interview });
+});
+
+activitiesRouter.delete('/interviews/:interviewId', async (c) => {
+  const interviewId = c.req.param('interviewId');
+  await c.env.DB.prepare(`DELETE FROM interviews WHERE id = ?`).bind(interviewId).run();
+  return c.json({ deleted: true });
 });
 
 // --- Log a Call ---

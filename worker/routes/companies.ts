@@ -36,8 +36,81 @@ function splitMulti(val: unknown): string[] {
 
 const VALID_CLASSES = new Set(['A', 'B', 'excluded']);
 const VALID_STATUSES = new Set(['new', 'called', 'visit_scheduled', 'visited', 'follow_up']);
+const VALID_HIRING_STAGES = new Set(['none', 'interview', 'tech_test', 'offer', 'hired', 'rejected', 'dormant']);
+const VALID_ACCESS_TYPES = new Set(['open', 'appointment_only', 'remote_only', 'unknown']);
+const VALID_HIRING_SIGNALS = new Set(['active', 'none', 'unknown']);
 const VALID_HAS_DEV = new Set(['yes', 'no', 'unknown']);
 const VALID_PHONE_TYPES = new Set(['mobile', 'landline', 'unified', 'toll_free', 'other']);
+
+// --- Lightweight Map Pins (replaces 6x50 paginated fetches on MapPage) ---
+companiesRouter.get('/map-pins', async (c) => {
+  const db = c.env.DB;
+  const now = nowIso();
+  const res = await db
+    .prepare(
+      `SELECT
+        c.id, c.name_display, c.company_class, c.pipeline_status,
+        COALESCE(c.hiring_stage, 'none') as hiring_stage,
+        COALESCE(c.access_type, 'unknown') as access_type,
+        c.district, c.address, c.hub_building, c.category, c.specialty,
+        c.has_developers, COALESCE(c.hiring_signal, 'unknown') as hiring_signal,
+        c.lat, c.lng, c.next_follow_up_at, c.last_contact_at,
+        (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+         ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone,
+        (SELECT cc.phone_type FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+         ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone_type,
+        (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'email'
+         ORDER BY cc.is_primary DESC LIMIT 1) as primary_email
+       FROM companies c
+       WHERE c.company_class IN ('A', 'B')
+         AND c.lat IS NOT NULL AND c.lng IS NOT NULL
+         AND (c.coords_source != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)
+       ORDER BY CASE c.company_class WHEN 'A' THEN 0 ELSE 1 END, c.updated_at DESC
+       LIMIT 1000`
+    )
+    .bind(now)
+    .all();
+
+  return c.json({ pins: res.results, total: res.results.length });
+});
+
+// --- Import Dry-Run Preview ---
+companiesRouter.post('/import-preview', async (c) => {
+  const body = await c.req.json<{ source_ids?: string[] }>();
+  const sourceIds = Array.isArray(body.source_ids)
+    ? Array.from(new Set(body.source_ids.map((s) => String(s || '').trim()).filter(Boolean)))
+    : [];
+
+  let existingCount = 0;
+  for (let i = 0; i < sourceIds.length; i += 80) {
+    const chunk = sourceIds.slice(i, i + 80);
+    const placeholders = chunk.map(() => '?').join(',');
+    const res = await c.env.DB.prepare(
+      `SELECT COUNT(*) as cnt FROM companies WHERE source_id IN (${placeholders})`
+    )
+      .bind(...chunk)
+      .first<{ cnt: number }>();
+    existingCount += Number(res?.cnt ?? 0);
+  }
+
+  return c.json({
+    total_with_source_id: sourceIds.length,
+    will_update: existingCount,
+    will_insert: Math.max(0, sourceIds.length - existingCount),
+  });
+});
+
+// --- Undo Import Batch ---
+companiesRouter.delete('/import-batch/:batchId', async (c) => {
+  const batchId = c.req.param('batchId');
+  if (!batchId || batchId.length < 4) return c.json({ error: 'معرف الدفعة غير صالح' }, 400);
+  const res = await c.env.DB.prepare(
+    `DELETE FROM companies WHERE import_batch_id = ? AND edited_fields = '[]'`
+  )
+    .bind(batchId)
+    .run();
+  return c.json({ deleted: res.meta?.changes ?? 0 });
+});
 
 // --- Meta (districts, specialties, counts) ---
 companiesRouter.get('/meta', async (c) => {
@@ -70,6 +143,10 @@ companiesRouter.get('/', async (c) => {
   const specialty = c.req.query('specialty')?.trim() ?? '';
   const district = c.req.query('district')?.trim() ?? '';
   const status = c.req.query('status')?.trim() ?? '';
+  const hiringStage = c.req.query('hiring_stage')?.trim() ?? '';
+  const accessType = c.req.query('access_type')?.trim() ?? '';
+  const hiringSignal = c.req.query('hiring_signal')?.trim() ?? '';
+  const hubBuilding = c.req.query('hub_building')?.trim() ?? '';
   const hasDev = c.req.query('has_developers')?.trim() ?? '';
   const hasPhone = c.req.query('has_phone') ?? '';
   const hasEmail = c.req.query('has_email') ?? '';
@@ -110,6 +187,24 @@ companiesRouter.get('/', async (c) => {
   if (status && VALID_STATUSES.has(status)) {
     where.push(`c.pipeline_status = ?`);
     params.push(status);
+  }
+  if (hiringStage === 'active_hiring') {
+    where.push(`COALESCE(c.hiring_stage, 'none') IN ('interview', 'tech_test', 'offer')`);
+  } else if (hiringStage && VALID_HIRING_STAGES.has(hiringStage)) {
+    where.push(`COALESCE(c.hiring_stage, 'none') = ?`);
+    params.push(hiringStage);
+  }
+  if (accessType && VALID_ACCESS_TYPES.has(accessType)) {
+    where.push(`COALESCE(c.access_type, 'unknown') = ?`);
+    params.push(accessType);
+  }
+  if (hiringSignal && VALID_HIRING_SIGNALS.has(hiringSignal)) {
+    where.push(`COALESCE(c.hiring_signal, 'unknown') = ?`);
+    params.push(hiringSignal);
+  }
+  if (hubBuilding) {
+    where.push(`c.hub_building = ?`);
+    params.push(hubBuilding);
   }
   if (hasDev && VALID_HAS_DEV.has(hasDev)) {
     where.push(`c.has_developers = ?`);
@@ -380,8 +475,9 @@ companiesRouter.post('/', async (c) => {
 
 // --- Chunked CSV Import (up to 25 rows/request, upserts by source_id, preserves edited_fields) ---
 companiesRouter.post('/import-chunk', async (c) => {
-  const body = await c.req.json<{ rows?: Record<string, string>[] }>();
+  const body = await c.req.json<{ rows?: Record<string, string>[]; batch_id?: string }>();
   const rows = body.rows ?? [];
+  const batchId = typeof body.batch_id === 'string' && body.batch_id.trim() ? body.batch_id.trim() : null;
   if (!Array.isArray(rows) || rows.length === 0) {
     return c.json({ error: 'لا توجد صفوف للاستيراد' }, 400);
   }
@@ -420,7 +516,13 @@ companiesRouter.post('/import-chunk', async (c) => {
 
     const cls = VALID_CLASSES.has((r.class || '').trim()) ? (r.class || '').trim() : 'B';
     const category = (r.category || '').trim() || null;
+    const district = (r.district || '').trim() || null;
     const address = (r.address || '').trim() || null;
+    const careersUrl = (r.careers_url || '').trim() || null;
+    const detectedStack = (r.detected_tech_stack || '').trim() || null;
+    const hubBuilding = (r.hub_building || '').trim() || null;
+    const hasDevVal = VALID_HAS_DEV.has((r.has_developers || '').trim()) ? (r.has_developers || '').trim() : 'unknown';
+    const hiringSigVal = VALID_HIRING_SIGNALS.has((r.hiring_signal || '').trim()) ? (r.hiring_signal || '').trim() : 'unknown';
     const lat = r.lat !== undefined && r.lat !== '' && !Number.isNaN(Number(r.lat)) ? Number(r.lat) : null;
     const lng = r.lng !== undefined && r.lng !== '' && !Number.isNaN(Number(r.lng)) ? Number(r.lng) : null;
     const confidence = r.confidence !== undefined && r.confidence !== '' && !Number.isNaN(Number(r.confidence)) ? Number(r.confidence) : null;
@@ -459,10 +561,16 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextCategory = editedSet.has('category') ? existing.category : category;
       const nextClass = editedSet.has('company_class') || existing.class_override ? existing.company_class : cls;
       const nextAddress = editedSet.has('address') ? existing.address : (address || existing.address);
+      const nextDistrict = editedSet.has('district') ? existing.district : (district || existing.district);
       const nextLat = editedSet.has('lat') || existing.coords_source === 'gps_visit' ? existing.lat : (lat ?? existing.lat);
       const nextLng = editedSet.has('lng') || existing.coords_source === 'gps_visit' ? existing.lng : (lng ?? existing.lng);
       const nextWebsite = editedSet.has('website') ? existing.website : (primaryWebsite || existing.website);
       const nextDomain = extractDomain(nextWebsite) || existing.domain;
+      const nextHasDev = editedSet.has('has_developers') ? existing.has_developers : (hasDevVal !== 'unknown' ? hasDevVal : existing.has_developers);
+      const nextCareers = editedSet.has('careers_url') ? existing.careers_url : (careersUrl || existing.careers_url || null);
+      const nextStack = editedSet.has('detected_tech_stack') ? existing.detected_tech_stack : (detectedStack || existing.detected_tech_stack || null);
+      const nextHiringSig = editedSet.has('hiring_signal') ? (existing.hiring_signal || 'unknown') : (hiringSigVal !== 'unknown' ? hiringSigVal : (existing.hiring_signal || 'unknown'));
+      const nextHub = editedSet.has('hub_building') ? existing.hub_building : (hubBuilding || existing.hub_building || null);
       const nextNorm = normalizeText(`${nextNameAr ?? ''} ${nextNameEn ?? ''} ${nextNameDisplay}`);
 
       stmts.push(
@@ -470,16 +578,20 @@ companiesRouter.post('/import-chunk', async (c) => {
           .prepare(
             `UPDATE companies SET
               name_ar = ?, name_en = ?, name_display = ?, name_normalized = ?,
-              category = ?, company_class = ?, address = ?, lat = ?, lng = ?,
-              website = ?, domain = ?, confidence = ?, low_confidence = ?,
+              category = ?, company_class = ?, district = ?, address = ?, lat = ?, lng = ?,
+              website = ?, domain = ?, has_developers = ?, careers_url = ?,
+              detected_tech_stack = ?, hiring_signal = ?, hub_building = ?,
+              confidence = ?, low_confidence = ?,
               filter_reason = COALESCE(?, filter_reason),
               source_type = ?, source_url = ?, fetched_at = ?, updated_at = ?
              WHERE id = ?`
           )
           .bind(
             nextNameAr, nextNameEn, nextNameDisplay, nextNorm,
-            nextCategory, nextClass, nextAddress, nextLat, nextLng,
-            nextWebsite, nextDomain, confidence ?? existing.confidence, lowConf,
+            nextCategory, nextClass, nextDistrict, nextAddress, nextLat, nextLng,
+            nextWebsite, nextDomain, nextHasDev, nextCareers,
+            nextStack, nextHiringSig, nextHub,
+            confidence ?? existing.confidence, lowConf,
             filterReason, sourceType, sourceUrl, fetchedAt, now, companyId
           )
       );
@@ -491,15 +603,19 @@ companiesRouter.post('/import-chunk', async (c) => {
           .prepare(
             `INSERT INTO companies (
               id, name_ar, name_en, name_display, name_normalized, category,
-              company_class, filter_reason, address, lat, lng, coords_source,
-              website, domain, has_developers, pipeline_status, confidence, low_confidence,
+              company_class, filter_reason, district, address, lat, lng, coords_source,
+              website, domain, has_developers, careers_url, detected_tech_stack,
+              hiring_signal, hub_building, import_batch_id,
+              pipeline_status, confidence, low_confidence,
               source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
           )
           .bind(
             companyId, nameAr, nameEn, name, nameNorm, category,
-            cls, filterReason, address, lat, lng, lat !== null ? sourceType : null,
-            primaryWebsite, domain, confidence, lowConf,
+            cls, filterReason, district, address, lat, lng, lat !== null ? sourceType : null,
+            primaryWebsite, domain, hasDevVal, careersUrl, detectedStack,
+            hiringSigVal, hubBuilding, batchId,
+            confidence, lowConf,
             sourceType, sourceUrl, sourceId, fetchedAt, now, now
           )
       );
@@ -554,12 +670,13 @@ companiesRouter.get('/:id', async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
 
-  const [compRes, contactsRes, callsRes, visitsRes, msgsRes] = await db.batch([
+  const [compRes, contactsRes, callsRes, visitsRes, msgsRes, interviewsRes] = await db.batch([
     db.prepare(`SELECT * FROM companies WHERE id = ?`).bind(id),
     db.prepare(`SELECT * FROM company_contacts WHERE company_id = ? ORDER BY is_primary DESC, created_at ASC`).bind(id),
     db.prepare(`SELECT * FROM calls WHERE company_id = ? ORDER BY called_at DESC LIMIT 50`).bind(id),
     db.prepare(`SELECT * FROM visits WHERE company_id = ? ORDER BY visited_at DESC LIMIT 50`).bind(id),
     db.prepare(`SELECT * FROM messages WHERE company_id = ? ORDER BY sent_at DESC LIMIT 50`).bind(id),
+    db.prepare(`SELECT * FROM interviews WHERE company_id = ? ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 20`).bind(id),
   ]);
 
   const company = compRes.results[0] as Company | undefined;
@@ -585,6 +702,7 @@ companiesRouter.get('/:id', async (c) => {
     calls: callsRes.results,
     visits: visitsRes.results,
     messages: msgsRes.results,
+    interviews: interviewsRes.results,
   });
 });
 
@@ -600,7 +718,10 @@ companiesRouter.patch('/:id', async (c) => {
     'name_ar', 'name_en', 'name_display', 'category', 'specialty',
     'company_class', 'filter_reason', 'cr_number', 'district', 'address',
     'lat', 'lng', 'coords_source', 'website', 'has_developers',
-    'pipeline_status', 'do_not_contact', 'notes', 'next_follow_up_at', 'last_verified',
+    'pipeline_status', 'hiring_stage', 'access_type', 'work_hours',
+    'careers_url', 'application_url', 'referred_by', 'detected_tech_stack',
+    'hiring_signal', 'hub_building',
+    'do_not_contact', 'notes', 'next_follow_up_at', 'last_verified',
   ] as const;
 
   let edited: string[] = [];
@@ -623,6 +744,15 @@ companiesRouter.patch('/:id', async (c) => {
     }
     if (field === 'pipeline_status' && !VALID_STATUSES.has(String(val))) {
       return c.json({ error: 'حالة غير صالحة' }, 400);
+    }
+    if (field === 'hiring_stage' && !VALID_HIRING_STAGES.has(String(val))) {
+      return c.json({ error: 'مرحلة توظيف غير صالحة' }, 400);
+    }
+    if (field === 'access_type' && !VALID_ACCESS_TYPES.has(String(val))) {
+      return c.json({ error: 'نوع دخول غير صالح' }, 400);
+    }
+    if (field === 'hiring_signal' && !VALID_HIRING_SIGNALS.has(String(val))) {
+      return c.json({ error: 'إشارة توظيف غير صالحة' }, 400);
     }
     if (field === 'has_developers' && !VALID_HAS_DEV.has(String(val))) {
       return c.json({ error: 'قيمة غير صالحة لحقل المطورين' }, 400);

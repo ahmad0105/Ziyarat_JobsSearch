@@ -38,6 +38,16 @@ interface DistrictItem {
 
 interface NormalizedStats {
   pipeline: Record<string, number>;
+  hiringStages: Record<string, number>;
+  funnel: {
+    active: number;
+    contacted: number;
+    visited: number;
+    interested: number;
+    interviewing: number;
+    offers: number;
+  };
+  cvHanded: number;
   classes: { A: number; B: number; excluded: number };
   phoneTypes: Record<string, number>;
   callOutcomes: Record<string, number>;
@@ -108,8 +118,22 @@ function normalizeStatsResponse(raw: Record<string, unknown> | null): Normalized
     }
   }
 
+  const totalsRec = (r.totals && typeof r.totals === 'object' ? r.totals : {}) as Record<string, unknown>;
+  const funnelRec = (r.funnel && typeof r.funnel === 'object' ? r.funnel : {}) as Record<string, unknown>;
+  const hiringStages = toCountRecord(r.hiring_stages, 'hiring_stage');
+
   return {
     pipeline,
+    hiringStages,
+    funnel: {
+      active: Number(funnelRec.active ?? 0),
+      contacted: Number(funnelRec.contacted ?? 0),
+      visited: Number(funnelRec.visited ?? 0),
+      interested: Number(funnelRec.interested ?? 0),
+      interviewing: Number(funnelRec.interviewing ?? 0),
+      offers: Number(funnelRec.offers ?? 0),
+    },
+    cvHanded: Number(totalsRec.cv_handed ?? 0),
     classes: {
       A: classRec.A ?? classRec.class_a ?? 0,
       B: classRec.B ?? classRec.class_b ?? 0,
@@ -318,7 +342,7 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
       )}
 
       {/* Top KPI Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
         <div className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
           <div className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
             <Building2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
@@ -335,18 +359,43 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
           </div>
         </div>
         <div className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
-          <div className="text-xs text-stone-500 dark:text-stone-400">الفئة B</div>
-          <div className="text-2xl font-bold mt-1 text-sky-700 dark:text-sky-400 tabular-nums">
-            {loading ? '—' : stats?.classes.B ?? 0}
+          <div className="text-xs text-stone-500 dark:text-stone-400">سير ذاتية مُسلّمة</div>
+          <div className="text-2xl font-bold mt-1 text-emerald-700 dark:text-emerald-400 tabular-nums">
+            {loading ? '—' : stats?.cvHanded ?? 0}
           </div>
         </div>
         <div className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
-          <div className="text-xs text-stone-500 dark:text-stone-400">مستبعدة</div>
-          <div className="text-2xl font-bold mt-1 text-stone-500 dark:text-stone-400 tabular-nums">
-            {loading ? '—' : stats?.classes.excluded ?? 0}
+          <div className="text-xs text-stone-500 dark:text-stone-400">مقابلات / اختبارات</div>
+          <div className="text-2xl font-bold mt-1 text-purple-700 dark:text-purple-400 tabular-nums">
+            {loading ? '—' : stats?.funnel.interviewing ?? 0}
+          </div>
+        </div>
+        <div className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+          <div className="text-xs text-stone-500 dark:text-stone-400">عروض وظيفية</div>
+          <div className="text-2xl font-bold mt-1 text-amber-700 dark:text-amber-400 tabular-nums">
+            {loading ? '—' : stats?.funnel.offers ?? 0}
           </div>
         </div>
       </div>
+
+      {/* Conversion Funnel */}
+      {!loading && stats && (
+        <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+          <h3 className="font-bold text-sm">قمع التحويل للوظيفة (Conversion Funnel)</h3>
+          <HorizontalBarList
+            total={Math.max(1, stats.funnel.active)}
+            emptyText="لا توجد بيانات بعد"
+            items={[
+              { key: 'active', label: 'شركات نشطة (A+B)', count: stats.funnel.active, barClass: 'bg-stone-500' },
+              { key: 'contacted', label: 'تم التواصل معها', count: stats.funnel.contacted, barClass: 'bg-sky-600' },
+              { key: 'visited', label: 'تمت زيارتها', count: stats.funnel.visited, barClass: 'bg-teal-600' },
+              { key: 'interested', label: 'أبدت اهتماماً', count: stats.funnel.interested, barClass: 'bg-emerald-600' },
+              { key: 'interviewing', label: 'مقابلة / اختبار تقني', count: stats.funnel.interviewing, barClass: 'bg-purple-600' },
+              { key: 'offers', label: 'عرض وظيفي / تعيين', count: stats.funnel.offers, barClass: 'bg-amber-500' },
+            ]}
+          />
+        </section>
+      )}
 
       {/* Priority Queue */}
       <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 sm:p-5 space-y-3">

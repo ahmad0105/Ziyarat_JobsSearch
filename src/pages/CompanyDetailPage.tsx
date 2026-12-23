@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Ban,
+  Briefcase,
+  Calendar,
   Camera,
   CheckCircle2,
   ExternalLink,
@@ -17,6 +19,7 @@ import {
   Search,
   Share2,
   Trash2,
+  Video,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -25,8 +28,10 @@ import {
   loadDraft,
   saveDraft,
 } from '../lib/api';
+import { downloadIcsEvent } from '../lib/ics';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type {
+  AccessType,
   CallOutcome,
   CallRecord,
   Company,
@@ -34,6 +39,11 @@ import type {
   CompanyContact,
   CvVersion,
   HasDevelopers,
+  HiringSignal,
+  HiringStage,
+  InterviewOutcome,
+  InterviewRecord,
+  InterviewStage,
   MessageLog,
   MessageTemplate,
   PipelineStatus,
@@ -42,8 +52,15 @@ import type {
   VisitRecord,
 } from '../../shared/types';
 import {
+  ACCESS_TYPE_LABELS,
   CALL_OUTCOME_LABELS,
+  COMMON_TECH_STACKS,
+  HIRING_SIGNAL_LABELS,
+  HIRING_STAGE_LABELS,
+  INTERVIEW_OUTCOME_LABELS,
+  INTERVIEW_STAGE_LABELS,
   JEDDAH_DISTRICTS,
+  JEDDAH_HUB_BUILDINGS,
   PHONE_TYPE_LABELS,
   PIPELINE_LABELS,
   VISIT_OUTCOME_LABELS,
@@ -60,6 +77,7 @@ interface DetailData {
   calls: CallRecord[];
   visits: VisitRecord[];
   messages: MessageLog[];
+  interviews?: InterviewRecord[];
 }
 
 interface CompanyDetailPageProps {
@@ -67,7 +85,7 @@ interface CompanyDetailPageProps {
   onBack: () => void;
 }
 
-type SubTab = 'overview' | 'call' | 'visit' | 'outreach';
+type SubTab = 'overview' | 'call' | 'visit' | 'interview' | 'outreach';
 
 export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps) {
   const [data, setData] = useState<DetailData | null>(null);
@@ -109,6 +127,19 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       photo_data: '',
     })
   );
+
+  // Interview form
+  const [ivForm, setIvForm] = useState({
+    stage: 'hr' as InterviewStage,
+    scheduled_at: '',
+    meeting_url: '',
+    location: '',
+    interviewers: '',
+    salary_range: '',
+    outcome: 'scheduled' as InterviewOutcome,
+    feedback: '',
+    notes: '',
+  });
 
   // Outreach form
   const [outChannel, setOutChannel] = useState<'whatsapp' | 'email'>('whatsapp');
@@ -181,6 +212,9 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       activity: outActivity,
       my_name: profile?.name ?? '',
       cv_link: cvLink,
+      github: profile?.github ?? '',
+      linkedin: profile?.linkedin ?? '',
+      phone: profile?.phone ?? '',
     };
     const renderedBody = renderTemplate(tpl.body, vars);
     const renderedSubj = tpl.subject ? renderTemplate(tpl.subject, vars) : { text: '', missingVars: [] };
@@ -560,11 +594,12 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       </div>
 
       {/* Action Sub-Tabs */}
-      <div className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-stone-200/70 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+      <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-stone-200/70 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
         {[
           { id: 'overview', label: 'التفاصيل', icon: MapPin },
           { id: 'call', label: 'مكالمة', icon: PhoneCall },
           { id: 'visit', label: 'زيارة', icon: CheckCircle2 },
+          { id: 'interview', label: 'مقابلة', icon: Briefcase },
           { id: 'outreach', label: 'رسالة', icon: MessageCircle },
         ].map((t) => {
           const Icon = t.icon;
@@ -573,22 +608,124 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id as SubTab)}
-              className={`touch-target rounded-xl text-xs sm:text-sm font-medium flex items-center justify-center gap-1.5 transition-colors ${
+              className={`touch-target rounded-xl text-[11px] sm:text-sm font-medium flex items-center justify-center gap-1 transition-colors ${
                 subTab === t.id
                   ? 'bg-white dark:bg-stone-800 text-teal-700 dark:text-teal-300 shadow-xs'
                   : 'text-stone-600 dark:text-stone-400'
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-4 h-4 shrink-0" />
               <span>{t.label}</span>
             </button>
           );
         })}
       </div>
 
-      {/* SUBTAB 1: OVERVIEW (Contacts + Info + Timeline + Provenance) */}
+      {/* SUBTAB 1: OVERVIEW (Doorstep Brief + Contacts + Info + Timeline + Provenance) */}
       {subTab === 'overview' && (
         <div className="space-y-4">
+          {/* Doorstep Pre-Visit & Hiring Brief */}
+          <section className="p-4 rounded-2xl bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-900/60 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-teal-900 dark:text-teal-200">
+                ملخص قبل الدخول ومسار التوظيف
+              </h3>
+              {company.careers_url && (
+                <a
+                  href={company.careers_url.startsWith('http') ? company.careers_url : `https://${company.careers_url}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-teal-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                >
+                  <span>صفحة الوظائف</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-stone-500 mb-1">مرحلة التوظيف</label>
+                <select
+                  value={company.hiring_stage ?? 'none'}
+                  onChange={(e) => patchCompany({ hiring_stage: e.target.value as HiringStage }, 'تم تحديث مرحلة التوظيف')}
+                  className="w-full h-10 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs font-medium"
+                >
+                  {Object.entries(HIRING_STAGE_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-stone-500 mb-1">سياسة الدخول</label>
+                <select
+                  value={company.access_type ?? 'unknown'}
+                  onChange={(e) => patchCompany({ access_type: e.target.value as AccessType }, 'تم حفظ سياسة الدخول')}
+                  className="w-full h-10 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs font-medium"
+                >
+                  {Object.entries(ACCESS_TYPE_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-stone-500 mb-1">إشارة التوظيف</label>
+                <select
+                  value={company.hiring_signal ?? 'unknown'}
+                  onChange={(e) => patchCompany({ hiring_signal: e.target.value as HiringSignal }, 'تم تحديث إشارة التوظيف')}
+                  className="w-full h-10 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs font-medium"
+                >
+                  {Object.entries(HIRING_SIGNAL_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-stone-500 mb-1">البرج / المجمع</label>
+                <select
+                  value={company.hub_building ?? ''}
+                  onChange={(e) => patchCompany({ hub_building: e.target.value }, 'تم حفظ المجمع')}
+                  className="w-full h-10 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
+                >
+                  <option value="">غير محدد</option>
+                  {JEDDAH_HUB_BUILDINGS.map((b) => <option key={b} value={b}>{b}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                defaultValue={company.work_hours ?? ''}
+                onBlur={(e) => {
+                  if (e.target.value !== (company.work_hours ?? '')) patchCompany({ work_hours: e.target.value }, 'تم حفظ ساعات الدوام');
+                }}
+                placeholder="ساعات الدوام (مثلاً: أحد-خميس 9-5)"
+                className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
+              />
+              <input
+                defaultValue={company.referred_by ?? ''}
+                onBlur={(e) => {
+                  if (e.target.value !== (company.referred_by ?? '')) patchCompany({ referred_by: e.target.value }, 'تم حفظ التوصية');
+                }}
+                placeholder="توصية من (Referral)..."
+                className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
+              />
+              <input
+                dir="ltr"
+                defaultValue={company.careers_url ?? ''}
+                onBlur={(e) => {
+                  if (e.target.value !== (company.careers_url ?? '')) patchCompany({ careers_url: e.target.value }, 'تم حفظ رابط الوظائف');
+                }}
+                placeholder="https://company.sa/careers"
+                className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
+              />
+            </div>
+            {company.detected_tech_stack && (
+              <div className="text-xs text-teal-900 dark:text-teal-200">
+                <span className="font-semibold">التقنيات المكتشفة: </span>
+                <span>{company.detected_tech_stack}</span>
+              </div>
+            )}
+          </section>
+
           {/* Phase 3 Verification & Website Tools */}
           <CompanyPhase3Tools company={company} onUpdated={loadAll} />
 
@@ -899,12 +1036,32 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
             <div>
               <label className="block text-xs text-stone-500 mb-1">موعد زيارة أو متابعة (اختياري)</label>
-              <input
-                type="datetime-local"
-                value={callForm.appointment_at}
-                onChange={(e) => setCallForm({ ...callForm, appointment_at: e.target.value })}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="datetime-local"
+                  value={callForm.appointment_at}
+                  onChange={(e) => setCallForm({ ...callForm, appointment_at: e.target.value })}
+                  className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+                />
+                {callForm.appointment_at && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadIcsEvent({
+                        title: `موعد: ${company.name_display}`,
+                        location: company.address || company.district || 'جدة',
+                        description: callForm.notes,
+                        startIso: new Date(callForm.appointment_at).toISOString(),
+                        durationMinutes: 45,
+                      })
+                    }
+                    className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
+                  >
+                    <Calendar className="w-4 h-4 text-teal-700" />
+                    <span>تقويم</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <label className="flex items-center gap-2.5 text-sm py-1">
@@ -959,11 +1116,17 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               placeholder="من قابلت؟"
               value={visitForm.met_person}
               onChange={(e) => setVisitForm({ ...visitForm, met_person: e.target.value })}
+              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+            <input
+              placeholder="منصبه (HR / CTO / استقبال)"
+              value={visitForm.met_role}
+              onChange={(e) => setVisitForm({ ...visitForm, met_role: e.target.value })}
               className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
             />
             <input
@@ -974,7 +1137,31 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+          <div className="flex flex-wrap gap-1.5">
+            {COMMON_TECH_STACKS.slice(0, 12).map((tech) => {
+              const active = visitForm.tech_stack.toLowerCase().includes(tech.toLowerCase());
+              return (
+                <button
+                  key={tech}
+                  type="button"
+                  onClick={() => {
+                    const cur = visitForm.tech_stack.trim();
+                    if (active) return;
+                    setVisitForm({ ...visitForm, tech_stack: cur ? `${cur}, ${tech}` : tech });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                    active
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+                  }`}
+                >
+                  + {tech}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <label className="flex items-center gap-2.5 text-sm py-2">
               <input
                 type="checkbox"
@@ -984,8 +1171,30 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               />
               <span>تم تسليم السيرة الذاتية ورقياً</span>
             </label>
-            <div>
-              <label className="block text-xs text-stone-500 mb-1">تاريخ المتابعة القادمة</label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs text-stone-500">تاريخ المتابعة القادمة</label>
+                <div className="flex gap-1">
+                  {[
+                    { label: '+1ي', days: 1 },
+                    { label: '+3ي', days: 3 },
+                    { label: '+أسبوع', days: 7 },
+                    { label: '+أسبوعين', days: 14 },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        const d = new Date(Date.now() + chip.days * 86400 * 1000).toISOString().slice(0, 10);
+                        setVisitForm({ ...visitForm, follow_up_date: d });
+                      }}
+                      className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <input
                 type="date"
                 value={visitForm.follow_up_date}
@@ -1038,7 +1247,146 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         </div>
       )}
 
-      {/* SUBTAB 4: OUTREACH (WhatsApp & Email with variable guard + consent warning) */}
+      {/* SUBTAB 4: INTERVIEWS & OFFERS */}
+      {subTab === 'interview' && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+            <h3 className="font-bold text-sm flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-purple-600" />
+              <span>تسجيل مقابلة أو اختبار تقني / عرض</span>
+            </h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              <select
+                value={ivForm.stage}
+                onChange={(e) => setIvForm({ ...ivForm, stage: e.target.value as InterviewStage })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              >
+                {Object.entries(INTERVIEW_STAGE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+              <select
+                value={ivForm.outcome}
+                onChange={(e) => setIvForm({ ...ivForm, outcome: e.target.value as InterviewOutcome })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              >
+                {Object.entries(INTERVIEW_OUTCOME_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="datetime-local"
+                value={ivForm.scheduled_at}
+                onChange={(e) => setIvForm({ ...ivForm, scheduled_at: e.target.value })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+              <input
+                dir="ltr"
+                placeholder="رابط الاجتماع (Zoom / Meet / Teams)"
+                value={ivForm.meeting_url}
+                onChange={(e) => setIvForm({ ...ivForm, meeting_url: e.target.value })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                placeholder="أسماء المحاورين"
+                value={ivForm.interviewers}
+                onChange={(e) => setIvForm({ ...ivForm, interviewers: e.target.value })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+              <input
+                placeholder="نطاق الراتب / المزايا (اختياري)"
+                value={ivForm.salary_range}
+                onChange={(e) => setIvForm({ ...ivForm, salary_range: e.target.value })}
+                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+            </div>
+            <textarea
+              rows={2}
+              placeholder="ملاحظات التحضير أو التغذية الراجعة (Feedback)..."
+              value={ivForm.feedback}
+              onChange={(e) => setIvForm({ ...ivForm, feedback: e.target.value })}
+              className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiFetchWithOfflineQueue(`/api/companies/${companyId}/interviews`, {
+                    method: 'POST',
+                    offlineLabel: 'تسجيل مقابلة',
+                    body: JSON.stringify({
+                      ...ivForm,
+                      scheduled_at: ivForm.scheduled_at ? new Date(ivForm.scheduled_at).toISOString() : null,
+                    }),
+                  });
+                  setIvForm({
+                    stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
+                    interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
+                  });
+                  showToast('تم حفظ المقابلة ✓');
+                  await loadAll();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
+                }
+              }}
+              className="w-full touch-target rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-medium text-sm"
+            >
+              حفظ المقابلة
+            </button>
+          </div>
+
+          {(data.interviews?.length ?? 0) > 0 && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2.5">
+              <h4 className="font-bold text-sm">سجل المقابلات ({data.interviews?.length})</h4>
+              <div className="divide-y divide-stone-100 dark:divide-stone-800">
+                {data.interviews?.map((iv) => (
+                  <div key={iv.id} className="py-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-sm">
+                        {INTERVIEW_STAGE_LABELS[iv.stage]} · <span className="text-purple-700 dark:text-purple-400">{INTERVIEW_OUTCOME_LABELS[iv.outcome]}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {iv.meeting_url && (
+                          <a href={iv.meeting_url} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs inline-flex items-center gap-1">
+                            <Video className="w-3.5 h-3.5" />
+                            <span>اجتماع</span>
+                          </a>
+                        )}
+                        {iv.scheduled_at && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadIcsEvent({
+                                title: `مقابلة ${INTERVIEW_STAGE_LABELS[iv.stage]} — ${company.name_display}`,
+                                location: iv.location || iv.meeting_url || 'جدة',
+                                description: [iv.interviewers, iv.feedback].filter(Boolean).join('\n'),
+                                startIso: iv.scheduled_at!,
+                                durationMinutes: 60,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>.ics</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-xs text-stone-500">
+                      {iv.scheduled_at ? formatRiyadhDateTime(iv.scheduled_at) : 'بدون موعد'}
+                      {iv.interviewers ? ` · ${iv.interviewers}` : ''}
+                      {iv.salary_range ? ` · الراتب: ${iv.salary_range}` : ''}
+                    </div>
+                    {iv.feedback && <p className="text-xs text-stone-600 dark:text-stone-300">{iv.feedback}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUBTAB 5: OUTREACH (WhatsApp & Email with variable guard + consent warning) */}
       {subTab === 'outreach' && (
         <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
           {company.do_not_contact === 1 && (

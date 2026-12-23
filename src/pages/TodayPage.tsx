@@ -1,21 +1,35 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
+  Briefcase,
   Building2,
+  Calendar,
   CalendarClock,
+  Check,
   CheckCircle2,
+  Clock,
   MapPin,
+  MessageCircle,
   Navigation,
+  Phone,
   PhoneCall,
   Plus,
   RefreshCw,
+  Route,
+  Target,
+  Video,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadIcsEvent } from '../lib/ics';
 import {
+  ACCESS_TYPE_LABELS,
   CALL_OUTCOME_LABELS,
+  INTERVIEW_STAGE_LABELS,
   PIPELINE_LABELS,
   VISIT_OUTCOME_LABELS,
   formatRiyadhDateTime,
 } from '../../shared/utils';
+import type { DailyTargets, InterviewRecord } from '../../shared/types';
 
 interface TodayData {
   dueFollowUps: {
@@ -24,6 +38,10 @@ interface TodayData {
     company_class: string;
     district: string | null;
     pipeline_status: string;
+    hiring_stage?: string;
+    access_type?: string;
+    primary_phone?: string | null;
+    primary_phone_type?: string | null;
     next_follow_up_at: string;
   }[];
   scheduledVisits: {
@@ -32,10 +50,22 @@ interface TodayData {
     company_class: string;
     district: string | null;
     address: string | null;
+    hub_building?: string | null;
+    access_type?: string;
+    work_hours?: string | null;
+    primary_phone?: string | null;
     lat: number | null;
     lng: number | null;
     next_follow_up_at: string | null;
   }[];
+  upcomingInterviews?: InterviewRecord[];
+  dailyProgress?: {
+    calls_today: number;
+    visits_today: number;
+    messages_today: number;
+  };
+  dailyTargets?: DailyTargets;
+  missingNextAction?: number;
   stats: {
     active_total?: number;
     class_a?: number;
@@ -45,6 +75,7 @@ interface TodayData {
     st_scheduled?: number;
     st_visited?: number;
     st_followup?: number;
+    st_interviewing?: number;
   };
   recentCalls: {
     id: string;
@@ -67,13 +98,15 @@ interface TodayData {
 
 interface TodayPageProps {
   onOpenCompany: (id: string) => void;
-  onGoCompanies: (openAdd?: boolean) => void;
+  onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string }) => void;
+  onStartTour?: () => void;
 }
 
-export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
+export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour }: TodayPageProps) {
   const [data, setData] = useState<TodayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -92,7 +125,24 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
     load();
   }, []);
 
+  const handleSnooze = async (companyId: string, opts: { days?: number; clear?: boolean }) => {
+    setBusyId(companyId);
+    try {
+      await apiFetch(`/api/companies/${companyId}/snooze`, {
+        method: 'POST',
+        body: JSON.stringify(opts),
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحديث المتابعة');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const st = data?.stats ?? {};
+  const prog = data?.dailyProgress ?? { calls_today: 0, visits_today: 0, messages_today: 0 };
+  const targets = data?.dailyTargets ?? { calls: 10, visits: 3, followups: 5 };
 
   return (
     <div className="space-y-5">
@@ -100,7 +150,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
         <div>
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight">اليوم</h2>
           <p className="text-sm text-stone-500 dark:text-stone-400">
-            متابعات اليوم، الزيارات المجدولة، ومسار الشركات
+            هدف اليوم، المقابلات، المتابعات المستحقة، والزيارات المجدولة
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -114,7 +164,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
           </button>
           <button
             type="button"
-            onClick={() => onGoCompanies(true)}
+            onClick={() => onGoCompanies({ openAdd: true })}
             className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm flex items-center gap-1.5 shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -129,19 +179,62 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
         </div>
       )}
 
-      {/* Pipeline Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+      {/* Daily Targets Progress Strip */}
+      <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-sm flex items-center gap-2">
+            <Target className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span>إنجاز اليوم</span>
+          </h3>
+          {(data?.missingNextAction ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => onGoCompanies({ status: 'visited' })}
+              className="text-xs px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 hover:opacity-90"
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{data?.missingNextAction} شركة نشطة بدون تاريخ متابعة</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          {[
+            { label: 'مكالمات', cur: prog.calls_today, target: targets.calls, bar: 'bg-sky-600' },
+            { label: 'زيارات', cur: prog.visits_today, target: targets.visits, bar: 'bg-teal-600' },
+            { label: 'رسائل متابعة', cur: prog.messages_today, target: targets.followups, bar: 'bg-emerald-600' },
+          ].map((item) => {
+            const pct = Math.min(100, Math.round((item.cur / Math.max(1, item.target)) * 100));
+            return (
+              <div key={item.label} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-stone-600 dark:text-stone-300 font-medium">{item.label}</span>
+                  <span className="font-bold" dir="ltr">
+                    {loading ? '—' : `${item.cur}/${item.target}`}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-stone-100 dark:bg-stone-800 overflow-hidden">
+                  <div className={`h-full rounded-full transition-all ${item.bar}`} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Pipeline Summary Strip (clickable filters!) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {[
-          { label: 'جديد', val: st.st_new ?? 0, tone: 'text-stone-700 dark:text-stone-200' },
-          { label: 'تم الاتصال', val: st.st_called ?? 0, tone: 'text-sky-700 dark:text-sky-400' },
-          { label: 'موعد زيارة', val: st.st_scheduled ?? 0, tone: 'text-amber-700 dark:text-amber-400' },
-          { label: 'تمت الزيارة', val: st.st_visited ?? 0, tone: 'text-teal-700 dark:text-teal-400' },
-          { label: 'متابعة', val: st.st_followup ?? 0, tone: 'text-emerald-700 dark:text-emerald-400' },
+          { label: 'جديد', val: st.st_new ?? 0, tone: 'text-stone-700 dark:text-stone-200', filter: { status: 'new' } },
+          { label: 'تم الاتصال', val: st.st_called ?? 0, tone: 'text-sky-700 dark:text-sky-400', filter: { status: 'called' } },
+          { label: 'موعد زيارة', val: st.st_scheduled ?? 0, tone: 'text-amber-700 dark:text-amber-400', filter: { status: 'visit_scheduled' } },
+          { label: 'تمت الزيارة', val: st.st_visited ?? 0, tone: 'text-teal-700 dark:text-teal-400', filter: { status: 'visited' } },
+          { label: 'متابعة', val: st.st_followup ?? 0, tone: 'text-emerald-700 dark:text-emerald-400', filter: { status: 'follow_up' } },
+          { label: 'مقابلات وعروض', val: st.st_interviewing ?? 0, tone: 'text-purple-700 dark:text-purple-400', filter: { hiringStage: 'active_hiring' } },
         ].map((card) => (
           <button
             key={card.label}
             type="button"
-            onClick={() => onGoCompanies(false)}
+            onClick={() => onGoCompanies(card.filter)}
             className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-right hover:border-teal-500/50 transition-colors"
           >
             <div className="text-xs text-stone-500 dark:text-stone-400">{card.label}</div>
@@ -149,6 +242,71 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
           </button>
         ))}
       </div>
+
+      {/* Upcoming Interviews */}
+      {!loading && (data?.upcomingInterviews?.length ?? 0) > 0 && (
+        <section className="rounded-2xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900 p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-sm flex items-center gap-2 text-purple-900 dark:text-purple-200">
+              <Briefcase className="w-4 h-4 text-purple-700 dark:text-purple-400" />
+              <span>مقابلات قادمة</span>
+            </h3>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-purple-200/70 dark:bg-purple-900 text-purple-900 dark:text-purple-200 font-medium">
+              {data?.upcomingInterviews?.length}
+            </span>
+          </div>
+          <div className="space-y-2">
+            {data?.upcomingInterviews?.map((iv) => (
+              <div
+                key={iv.id}
+                className="p-3 rounded-xl bg-white dark:bg-stone-900 border border-purple-200/70 dark:border-purple-900/60 flex flex-wrap items-center justify-between gap-2"
+              >
+                <button type="button" onClick={() => onOpenCompany(iv.company_id)} className="text-right min-w-0 flex-1">
+                  <div className="font-bold text-sm truncate">
+                    {iv.company_name} — {INTERVIEW_STAGE_LABELS[iv.stage] ?? iv.stage}
+                  </div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                    {iv.scheduled_at ? formatRiyadhDateTime(iv.scheduled_at) : 'موعد غير محدد'}
+                    {iv.interviewers ? ` · ${iv.interviewers}` : ''}
+                  </div>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  {iv.meeting_url && (
+                    <a
+                      href={iv.meeting_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="touch-target px-3 rounded-xl bg-purple-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span>دخول الاجتماع</span>
+                    </a>
+                  )}
+                  {iv.scheduled_at && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadIcsEvent({
+                          title: `مقابلة ${INTERVIEW_STAGE_LABELS[iv.stage] ?? ''} — ${iv.company_name ?? ''}`,
+                          description: [iv.interviewers, iv.meeting_url, iv.notes].filter(Boolean).join('\n'),
+                          location: iv.location || iv.meeting_url || 'جدة',
+                          startIso: iv.scheduled_at!,
+                          durationMinutes: 60,
+                        })
+                      }
+                      className="touch-target px-2.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
+                      title="إضافة لتقويم الجوال (.ics)"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>تقويم</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Empty database onboarding */}
       {!loading && (st.active_total ?? 0) === 0 && (
@@ -160,7 +318,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
           </p>
           <button
             type="button"
-            onClick={() => onGoCompanies(false)}
+            onClick={() => onGoCompanies({ openAdd: false })}
             className="touch-target px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center gap-2"
           >
             الانتقال إلى الشركات
@@ -184,24 +342,76 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
             <div className="h-24 rounded-xl bg-stone-100 dark:bg-stone-800 animate-pulse" />
           ) : data?.dueFollowUps.length ? (
             <div className="divide-y divide-stone-100 dark:divide-stone-800">
-              {data.dueFollowUps.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onOpenCompany(item.id)}
-                  className="w-full py-2.5 flex items-center justify-between gap-2 text-right hover:bg-stone-50 dark:hover:bg-stone-800/50 rounded-lg px-2 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-sm truncate">{item.name_display}</div>
-                    <div className="text-xs text-stone-500 dark:text-stone-400">
-                      {item.district || 'جدة'} · {PIPELINE_LABELS[item.pipeline_status] ?? item.pipeline_status}
+              {data.dueFollowUps.map((item) => {
+                const waDigits = item.primary_phone?.replace(/\D/g, '');
+                return (
+                  <div key={item.id} className="py-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCompany(item.id)}
+                        className="min-w-0 flex-1 text-right hover:text-teal-700 dark:hover:text-teal-400"
+                      >
+                        <div className="font-semibold text-sm truncate">{item.name_display}</div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400">
+                          {item.district || 'جدة'} · {PIPELINE_LABELS[item.pipeline_status] ?? item.pipeline_status}
+                        </div>
+                      </button>
+                      <span className="text-[11px] text-amber-700 dark:text-amber-400 shrink-0">
+                        {formatRiyadhDateTime(item.next_follow_up_at)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.primary_phone && (
+                        <a
+                          href={`tel:${item.primary_phone}`}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>اتصال</span>
+                        </a>
+                      )}
+                      {waDigits && item.primary_phone_type === 'mobile' && (
+                        <a
+                          href={`https://wa.me/${waDigits}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>واتساب</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => handleSnooze(item.id, { days: 1 })}
+                        className="px-2 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs inline-flex items-center gap-1 hover:bg-stone-200 dark:hover:bg-stone-700"
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>+1 يوم</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => handleSnooze(item.id, { days: 3 })}
+                        className="px-2 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs hover:bg-stone-200 dark:hover:bg-stone-700"
+                      >
+                        +3 أيام
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => handleSnooze(item.id, { clear: true })}
+                        className="px-2 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 text-xs inline-flex items-center gap-1 hover:bg-teal-100"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>تم</span>
+                      </button>
                     </div>
                   </div>
-                  <span className="text-xs text-amber-700 dark:text-amber-400 shrink-0">
-                    {formatRiyadhDateTime(item.next_follow_up_at)}
-                  </span>
-                </button>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <p className="text-sm text-stone-500 dark:text-stone-400 py-4 text-center">
@@ -211,14 +421,24 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
         </section>
 
         <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-bold text-sm flex items-center gap-2">
               <MapPin className="w-4 h-4 text-teal-700 dark:text-teal-400" />
               <span>زيارات مجدولة</span>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 font-medium">
+                {data?.scheduledVisits.length ?? 0}
+              </span>
             </h3>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 font-medium">
-              {data?.scheduledVisits.length ?? 0}
-            </span>
+            {onStartTour && (data?.scheduledVisits.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={onStartTour}
+                className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1"
+              >
+                <Route className="w-3.5 h-3.5" />
+                <span>ابدأ جولة اليوم</span>
+              </button>
+            )}
           </div>
           {loading ? (
             <div className="h-24 rounded-xl bg-stone-100 dark:bg-stone-800 animate-pulse" />
@@ -234,19 +454,41 @@ export function TodayPage({ onOpenCompany, onGoCompanies }: TodayPageProps) {
                     <div className="font-medium text-sm truncate">{item.name_display}</div>
                     <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
                       {item.district || item.address || 'جدة'}
+                      {item.access_type && item.access_type !== 'unknown'
+                        ? ` · ${ACCESS_TYPE_LABELS[item.access_type]}`
+                        : ''}
                     </div>
                   </button>
-                  {item.lat !== null && item.lng !== null && (
-                    <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${item.lat},${item.lng}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="touch-target px-3 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1 shrink-0"
-                    >
-                      <Navigation className="w-3.5 h-3.5" />
-                      <span>اتجاهات</span>
-                    </a>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.next_follow_up_at && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadIcsEvent({
+                            title: `زيارة: ${item.name_display}`,
+                            location: item.address || item.district || 'جدة',
+                            startIso: item.next_follow_up_at!,
+                            durationMinutes: 45,
+                          })
+                        }
+                        className="touch-target px-2.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
+                        title="إضافة للتقويم"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {item.lat !== null && item.lng !== null && (
+                      <a
+                        href={`https://www.google.com/maps/dir/?api=1&destination=${item.lat},${item.lng}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="touch-target px-3 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1"
+                      >
+                        <Navigation className="w-3.5 h-3.5" />
+                        <span>اتجاهات</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

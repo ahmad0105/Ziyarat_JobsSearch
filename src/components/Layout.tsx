@@ -39,13 +39,13 @@ interface LayoutProps {
 const PRIMARY_NAV: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'today', label: 'اليوم', icon: CalendarCheck2 },
   { id: 'companies', label: 'الشركات', icon: Building2 },
-  { id: 'templates', label: 'القوالب', icon: MessageSquareText },
+  { id: 'map', label: 'الخريطة', icon: MapPin },
   { id: 'cv', label: 'السيرة', icon: FileText },
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ];
 
 const SECONDARY_NAV: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'map', label: 'الخريطة', icon: MapPin },
+  { id: 'templates', label: 'القوالب', icon: MessageSquareText },
   { id: 'stats', label: 'الإحصائيات', icon: BarChart3 },
 ];
 

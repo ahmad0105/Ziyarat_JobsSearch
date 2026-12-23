@@ -137,6 +137,9 @@ export interface TemplateVars {
   activity: string;
   my_name: string;
   cv_link: string;
+  github?: string;
+  linkedin?: string;
+  phone?: string;
 }
 
 export function renderTemplate(
@@ -144,7 +147,7 @@ export function renderTemplate(
   vars: TemplateVars
 ): { text: string; missingVars: string[] } {
   const usedKeys = new Set<string>();
-  const matches = template.matchAll(/\{(contact_name|company_name|activity|my_name|cv_link)\}/g);
+  const matches = template.matchAll(/\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/g);
   for (const m of matches) {
     usedKeys.add(m[1]);
   }
@@ -154,7 +157,7 @@ export function renderTemplate(
     if (!val) missingVars.push(key);
   }
   const text = template.replace(
-    /\{(contact_name|company_name|activity|my_name|cv_link)\}/g,
+    /\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/g,
     (_, key: keyof TemplateVars) => (vars[key] ?? '').trim() || `{${key}}`
   );
   return { text, missingVars };
@@ -181,7 +184,7 @@ export const JEDDAH_DISTRICTS = [
   'أبحر الجنوبية',
   'البساتين',
   'الرويس',
-  'مشمش / مشرفة',
+  'مشرفة',
   'السليمانية',
   'النسيم',
   'البلد',
@@ -190,6 +193,33 @@ export const JEDDAH_DISTRICTS = [
   'الربوة',
   'الشرفية',
   'بني مالك',
+  'الورود',
+  'النزهة',
+  'السامر',
+  'الجامعة',
+  'الكندرة',
+  'ثول / كاوست',
+];
+
+export const JEDDAH_HUB_BUILDINGS = [
+  'Headquarters Business Park (HQ Tower)',
+  'King Road Tower (برج طريق الملك)',
+  'Emaar Square (إعمار سكوير)',
+  'Jameel Square (جميل سكوير)',
+  'Zahran Business Center (مركز زهران للأعمال)',
+  'Al Murjanah Tower (برج المرجانة)',
+  'The Space (النهضة)',
+  'Vibes Offices',
+  'White Spaces',
+  'Wadi Jeddah Innovation Hub (وادي جدة)',
+  'Blossom Accelerator (بلوسوم - الروضة)',
+];
+
+export const COMMON_TECH_STACKS = [
+  'React', 'Next.js', 'TypeScript', 'Node.js', 'Python', 'Django',
+  'Laravel', 'PHP', '.NET / C#', 'Java / Spring', 'Flutter',
+  'React Native', 'Swift / iOS', 'Kotlin / Android', 'Odoo', 'SAP',
+  'AWS', 'Cloudflare', 'PostgreSQL', 'AI / ML',
 ];
 
 export const PIPELINE_LABELS: Record<string, string> = {
@@ -198,6 +228,46 @@ export const PIPELINE_LABELS: Record<string, string> = {
   visit_scheduled: 'موعد زيارة',
   visited: 'تمت الزيارة',
   follow_up: 'متابعة',
+};
+
+export const HIRING_STAGE_LABELS: Record<string, string> = {
+  none: '—',
+  interview: 'مقابلة',
+  tech_test: 'اختبار تقني',
+  offer: 'عرض وظيفي',
+  hired: 'تم التعيين',
+  rejected: 'مرفوض',
+  dormant: 'مجمّد',
+};
+
+export const ACCESS_TYPE_LABELS: Record<string, string> = {
+  unknown: 'غير محدد',
+  open: 'دخول مفتوح',
+  appointment_only: 'تصريح / موعد مسبق',
+  remote_only: 'عن بُعد / عنوان افتراضي',
+};
+
+export const HIRING_SIGNAL_LABELS: Record<string, string> = {
+  unknown: 'غير معروف',
+  active: 'يوظّف حالياً',
+  none: 'لا توجد شواغر معلنة',
+};
+
+export const INTERVIEW_STAGE_LABELS: Record<string, string> = {
+  hr: 'مقابلة HR',
+  technical: 'مقابلة تقنية',
+  system_design: 'تصميم أنظمة',
+  live_coding: 'برمجة مباشرة',
+  final: 'مقابلة نهائية',
+  offer: 'عرض وتفاوض',
+};
+
+export const INTERVIEW_OUTCOME_LABELS: Record<string, string> = {
+  scheduled: 'مجدولة',
+  passed: 'اجتزتها',
+  rejected: 'لم أُقبل',
+  offer: 'عرض وظيفي',
+  cancelled: 'ملغاة',
 };
 
 export const CALL_OUTCOME_LABELS: Record<string, string> = {

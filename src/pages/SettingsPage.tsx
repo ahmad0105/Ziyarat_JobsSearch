@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Download, Save, Upload } from 'lucide-react';
+import { Copy, Download, Save, Target, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
-import type { FilterKeywordsConfig, UserProfile } from '../../shared/types';
+import type { DailyTargets, FilterKeywordsConfig, UserProfile } from '../../shared/types';
 
 interface SettingsResponse {
   profile: UserProfile;
   filter_keywords: FilterKeywordsConfig;
+  daily_targets?: DailyTargets;
   api_usage: { day: string; sku: string; count: number }[];
 }
 
@@ -19,6 +20,7 @@ export function SettingsPage() {
     linkedin: '',
     call_script: '',
   });
+  const [dailyTargets, setDailyTargets] = useState<DailyTargets>({ calls: 10, visits: 3, followups: 5 });
   const [keywordsText, setKeywordsText] = useState({ strong: '', weak: '', exclude: '' });
   const [usage, setUsage] = useState<{ day: string; sku: string; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,6 +35,7 @@ export function SettingsPage() {
       try {
         const res = await apiFetch<SettingsResponse>('/api/settings');
         setProfile(res.profile);
+        if (res.daily_targets) setDailyTargets(res.daily_targets);
         setKeywordsText({
           strong: res.filter_keywords.strong.join(', '),
           weak: res.filter_keywords.weak.join(', '),
@@ -57,6 +60,7 @@ export function SettingsPage() {
         offlineLabel: 'حفظ الإعدادات',
         body: JSON.stringify({
           profile,
+          daily_targets: dailyTargets,
           filter_keywords: {
             strong: splitList(keywordsText.strong),
             weak: splitList(keywordsText.weak),
@@ -78,16 +82,18 @@ export function SettingsPage() {
     }
   };
 
-  const handleExport = async () => {
-    const data = await apiFetch('/api/backup/export');
+  const handleExport = async (includePhotos = true) => {
+    const data = await apiFetch(`/api/backup/export${includePhotos ? '' : '?include_photos=0'}`);
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ziyarat-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ziyarat-backup${includePhotos ? '' : '-lite'}-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const bookmarkletCode = `javascript:(()=>{const t=[document.title,window.getSelection().toString(),location.href].filter(Boolean).join('\\n');window.open('${window.location.origin}/?quickAdd='+encodeURIComponent(t),'_blank');})();`;
 
   const handleImportBackup = async (file: File) => {
     if (!confirm('استعادة النسخة الاحتياطية؟ سيتم دمج/تحديث السجلات من الملف.')) return;
@@ -232,17 +238,100 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Daily Targets */}
+      <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+        <h3 className="font-bold text-sm flex items-center gap-2">
+          <Target className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+          <span>الأهداف اليومية (تظهر في شاشة «اليوم»)</span>
+        </h3>
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">مكالمات / يوم</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={dailyTargets.calls}
+              onChange={(e) => setDailyTargets({ ...dailyTargets, calls: Math.max(1, Number(e.target.value) || 1) })}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">زيارات / يوم</label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={dailyTargets.visits}
+              onChange={(e) => setDailyTargets({ ...dailyTargets, visits: Math.max(1, Number(e.target.value) || 1) })}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">رسائل متابعة / يوم</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={dailyTargets.followups}
+              onChange={(e) => setDailyTargets({ ...dailyTargets, followups: Math.max(1, Number(e.target.value) || 1) })}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Quick Capture: Desktop Bookmarklet & Mobile Share */}
+      <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2.5">
+        <h3 className="font-bold text-sm">الالتقاط السريع أثناء التصفح (بدون Scraping)</h3>
+        <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+          • <strong>Android (PWA):</strong> بعد تثبيت «زيارات» سيظهر مباشرة في قائمة «مشاركة» لأي رابط أو موقع من خرائط Google أو LinkedIn.
+          <br />
+          • <strong>iPhone (Apple Shortcut):</strong> أنشئ اختصاراً يقبل Share Sheet ثم «Open URL»: <code dir="ltr" className="px-1 rounded bg-stone-100 dark:bg-stone-800">{window.location.origin}/?quickAdd=[Shortcut Input]</code>
+          <br />
+          • <strong>الكمبيوتر (Bookmarklet):</strong> انسخ الكود أدناه وأضفه كـ Bookmark جديد في المتصفح لإرسال أي صفحة شركة بضغطة واحدة:
+        </p>
+        <div className="flex items-center gap-2">
+          <input
+            readOnly
+            dir="ltr"
+            value={bookmarkletCode}
+            className="flex-1 h-10 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-[11px] font-mono"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.writeText(bookmarkletCode);
+              setMsg('تم نسخ كود الـ Bookmarklet ✓');
+              setTimeout(() => setMsg(null), 2500);
+            }}
+            className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>نسخ</span>
+          </button>
+        </div>
+      </section>
+
       {/* Backup Export / Import */}
       <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
         <h3 className="font-bold text-sm">النسخ الاحتياطي الكامل (Export / Import)</h3>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={handleExport}
+            onClick={() => handleExport(true)}
             className="touch-target px-4 rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-sm font-medium inline-flex items-center gap-2"
           >
             <Download className="w-4 h-4" />
-            <span>تصدير كامل البيانات (JSON)</span>
+            <span>تصدير كامل (مع الصور)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExport(false)}
+            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-medium inline-flex items-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            <span>تصدير خفيف (بدون صور)</span>
           </button>
           <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer">
             <Upload className="w-4 h-4" />

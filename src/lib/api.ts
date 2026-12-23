@@ -148,7 +148,40 @@ export function parseCsv(text: string): Record<string, string>[] {
   });
 }
 
-// --- Manual Paste parser (Saudi CR, Muqawil, LinkedIn, free notes) ---
+// --- Manual Paste & Share parser (Google Maps, Saudi CR, Muqawil, LinkedIn, free notes) ---
+const JEDDAH_DISTRICT_PATTERNS: [string, RegExp][] = [
+  ['الروضة', /الروضة|الروضه|al[\s-]?rawdah/i],
+  ['الحمراء', /الحمراء|الحمرا|al[\s-]?hamra/i],
+  ['الشاطئ', /الشاطئ|الشاطي|al[\s-]?shati|ash[\s-]?shati/i],
+  ['السلامة', /السلامة|السلامه|al[\s-]?salamah/i],
+  ['الزهراء', /الزهراء|الزهرا|al[\s-]?zahra/i],
+  ['الخالدية', /الخالدية|الخالدي[ةه]|al[\s-]?khalidiyyah|khalidiya/i],
+  ['الأندلس', /الاندلس|الأندلس|al[\s-]?andalus/i],
+  ['العزيزية', /العزيزية|العزيزيه|al[\s-]?aziziyah/i],
+  ['الرحاب', /الرحاب|al[\s-]?rehab/i],
+  ['الصفا', /الصفا|al[\s-]?safa/i],
+  ['الفيصلية', /الفيصلية|الفيصليه|al[\s-]?faisaliyah/i],
+  ['النهضة', /النهضة|النهضه|al[\s-]?nahdah/i],
+  ['النعيم', /النعيم|al[\s-]?naeem/i],
+  ['المحمدية', /المحمدية|المحمديه|al[\s-]?mohammadiyyah/i],
+  ['المرجان', /المرجان|al[\s-]?murjan/i],
+  ['أبحر الشمالية', /ابحر الشمال|أبحر الشمال|obhur al[\s-]?shamaliyah|north obhur/i],
+  ['أبحر الجنوبية', /ابحر الجنوب|أبحر الجنوب|obhur al[\s-]?janubiyah|south obhur/i],
+  ['البساتين', /البساتين|al[\s-]?basateen/i],
+  ['مشرفة', /مشرفة|مشرفه|mishrifah/i],
+  ['السليمانية', /السليمانية|السليمانيه|al[\s-]?sulaymaniyah/i],
+  ['النسيم', /النسيم|al[\s-]?naseem/i],
+  ['البلد', /البلد|al[\s-]?balad/i],
+  ['المروة', /المروة|المروه|al[\s-]?marwah/i],
+  ['الحمدانية', /الحمدانية|الحمدانيه|al[\s-]?hamdaniyah/i],
+  ['الربوة', /الربوة|الربوه|al[\s-]?rabwah/i],
+  ['الشرفية', /الشرفية|الشرفيه|al[\s-]?sharafiyah/i],
+  ['بني مالك', /بني مالك|bani malik/i],
+  ['الورود', /الورود|al[\s-]?wurud/i],
+  ['النزهة', /النزهة|النزهه|al[\s-]?nuzhah/i],
+  ['الرويس', /الرويس|al[\s-]?ruwais/i],
+];
+
 export function parsePastedText(text: string) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const phones = Array.from(
@@ -163,13 +196,51 @@ export function parsePastedText(text: string) {
   const websites = Array.from(
     new Set(text.match(/https?:\/\/[^\s)<>]+/gi) ?? [])
   );
+  const nonMapsWebsite = websites.find((u) => !/google\.com\/maps|maps\.app\.goo\.gl|goo\.gl\/maps/i.test(u)) ?? websites[0] ?? '';
   const crMatch = text.match(/\b(?:4030|1010|2050|700)\d{6,7}\b/);
+
+  // Extract coordinates from Google Maps URLs (@lat,lng or q=lat,lng)
+  let lat: number | null = null;
+  let lng: number | null = null;
+  const coordMatch = text.match(/@(2[0-3]\.\d{3,}),(3[89]\.\d{3,})/) ?? text.match(/[?&]q=(2[0-3]\.\d{3,}),(3[89]\.\d{3,})/);
+  if (coordMatch) {
+    lat = Number.parseFloat(coordMatch[1]);
+    lng = Number.parseFloat(coordMatch[2]);
+  }
+
+  // Detect Jeddah district
+  let district = '';
+  for (const [label, regex] of JEDDAH_DISTRICT_PATTERNS) {
+    if (regex.test(text)) {
+      district = label;
+      break;
+    }
+  }
+
+  // Extract place name from Google Maps /maps/place/<name>/ if line 0 is a URL
+  let suggestedName = lines[0]?.slice(0, 120) ?? '';
+  if (/^https?:\/\//i.test(suggestedName)) {
+    const placeMatch = text.match(/\/maps\/place\/([^/@?]+)/i);
+    if (placeMatch) {
+      try {
+        suggestedName = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).slice(0, 120);
+      } catch {
+        suggestedName = placeMatch[1].replace(/\+/g, ' ').slice(0, 120);
+      }
+    } else if (lines[1] && !/^https?:\/\//i.test(lines[1])) {
+      suggestedName = lines[1].slice(0, 120);
+    }
+  }
+
   return {
-    suggestedName: lines[0]?.slice(0, 120) ?? '',
+    suggestedName,
     phones,
     emails,
-    website: websites[0] ?? '',
+    website: nonMapsWebsite,
     crNumber: crMatch?.[0] ?? '',
+    district,
+    lat,
+    lng,
     notes: text.trim(),
   };
 }

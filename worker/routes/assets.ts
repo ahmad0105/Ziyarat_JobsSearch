@@ -221,22 +221,27 @@ assetsRouter.get('/settings', async (c) => {
 
   let profile = DEFAULT_USER_PROFILE;
   let keywords = DEFAULT_FILTER_KEYWORDS;
+  let dailyTargets = { calls: 10, visits: 3, followups: 5 };
   try {
     if (map.has('profile')) profile = { ...DEFAULT_USER_PROFILE, ...JSON.parse(map.get('profile')!) };
   } catch { /* fallback to default */ }
   try {
     if (map.has('filter_keywords')) keywords = { ...DEFAULT_FILTER_KEYWORDS, ...JSON.parse(map.get('filter_keywords')!) };
   } catch { /* fallback to default */ }
+  try {
+    if (map.has('daily_targets')) dailyTargets = { ...dailyTargets, ...JSON.parse(map.get('daily_targets')!) };
+  } catch { /* fallback to default */ }
 
   return c.json({
     profile,
     filter_keywords: keywords,
+    daily_targets: dailyTargets,
     api_usage: usageRes.results,
   });
 });
 
 assetsRouter.put('/settings', async (c) => {
-  const body = await c.req.json<{ profile?: unknown; filter_keywords?: unknown }>();
+  const body = await c.req.json<{ profile?: unknown; filter_keywords?: unknown; daily_targets?: unknown }>();
   const db = c.env.DB;
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
@@ -255,19 +260,32 @@ assetsRouter.put('/settings', async (c) => {
         .bind(JSON.stringify(body.filter_keywords), now)
     );
   }
+  if (body.daily_targets) {
+    stmts.push(
+      db
+        .prepare(`INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('daily_targets', ?, ?)`)
+        .bind(JSON.stringify(body.daily_targets), now)
+    );
+  }
 
   if (stmts.length > 0) await db.batch(stmts);
   return c.json({ ok: true });
 });
 
-// --- Full Export & Import (JSON Backup) ---
+// --- Full Export & Import (JSON Backup, supports ?include_photos=0) ---
 assetsRouter.get('/backup/export', async (c) => {
   const db = c.env.DB;
-  const [companies, contacts, calls, visits, templates, messages, settings, apiUsage] = await db.batch([
+  const includePhotos = c.req.query('include_photos') !== '0';
+  const visitsSql = includePhotos
+    ? `SELECT * FROM visits`
+    : `SELECT id, company_id, contact_id, outcome, met_person, met_role, tech_stack, cv_handed, notes, NULL as photo_data, follow_up_date, visited_at, created_at FROM visits`;
+
+  const [companies, contacts, calls, visits, interviews, templates, messages, settings, apiUsage] = await db.batch([
     db.prepare(`SELECT * FROM companies`),
     db.prepare(`SELECT * FROM company_contacts`),
     db.prepare(`SELECT * FROM calls`),
-    db.prepare(`SELECT * FROM visits`),
+    db.prepare(visitsSql),
+    db.prepare(`SELECT * FROM interviews`),
     db.prepare(`SELECT * FROM templates`),
     db.prepare(`SELECT * FROM messages`),
     db.prepare(`SELECT * FROM settings`),
@@ -275,13 +293,15 @@ assetsRouter.get('/backup/export', async (c) => {
   ]);
 
   return c.json({
-    version: 1,
+    version: 2,
     exported_at: nowIso(),
+    include_photos: includePhotos,
     data: {
       companies: companies.results,
       company_contacts: contacts.results,
       calls: calls.results,
       visits: visits.results,
+      interviews: interviews.results,
       templates: templates.results,
       messages: messages.results,
       settings: settings.results,
@@ -300,6 +320,7 @@ assetsRouter.post('/backup/import', async (c) => {
     company_contacts = [],
     calls = [],
     visits = [],
+    interviews = [],
     templates = [],
     messages = [],
     settings = [],
@@ -321,16 +342,21 @@ assetsRouter.post('/backup/import', async (c) => {
             id, name_ar, name_en, name_display, name_normalized, category, specialty,
             company_class, class_override, filter_reason, cr_number, district, address,
             lat, lng, coords_source, coords_expires_at, website, domain, has_developers,
-            place_id, pipeline_status, do_not_contact, confidence, low_confidence, notes,
+            place_id, pipeline_status, hiring_stage, access_type, work_hours, careers_url,
+            application_url, referred_by, detected_tech_stack, hiring_signal, hub_building,
+            import_batch_id, do_not_contact, confidence, low_confidence, notes,
             last_contact_at, next_follow_up_at, source_type, source_url, source_id,
             fetched_at, last_verified, edited_fields, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         )
         .bind(
           r.id, r.name_ar, r.name_en, r.name_display, r.name_normalized, r.category, r.specialty,
           r.company_class, r.class_override ?? 0, r.filter_reason, r.cr_number, r.district, r.address,
           r.lat, r.lng, r.coords_source, r.coords_expires_at, r.website, r.domain, r.has_developers ?? 'unknown',
-          r.place_id, r.pipeline_status ?? 'new', r.do_not_contact ?? 0, r.confidence, r.low_confidence ?? 0, r.notes,
+          r.place_id, r.pipeline_status ?? 'new', r.hiring_stage ?? 'none', r.access_type ?? 'unknown',
+          r.work_hours ?? null, r.careers_url ?? null, r.application_url ?? null, r.referred_by ?? null,
+          r.detected_tech_stack ?? null, r.hiring_signal ?? 'unknown', r.hub_building ?? null,
+          r.import_batch_id ?? null, r.do_not_contact ?? 0, r.confidence, r.low_confidence ?? 0, r.notes,
           r.last_contact_at, r.next_follow_up_at, r.source_type, r.source_url, r.source_id,
           r.fetched_at, r.last_verified, r.edited_fields ?? '[]', r.created_at, r.updated_at
         )
@@ -376,13 +402,29 @@ assetsRouter.post('/backup/import', async (c) => {
       db
         .prepare(
           `INSERT OR REPLACE INTO visits (
-            id, company_id, outcome, met_person, met_role, tech_stack,
+            id, company_id, contact_id, outcome, met_person, met_role, tech_stack,
             cv_handed, notes, photo_data, follow_up_date, visited_at, created_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
         )
         .bind(
-          r.id, r.company_id, r.outcome, r.met_person, r.met_role, r.tech_stack,
+          r.id, r.company_id, r.contact_id ?? null, r.outcome, r.met_person, r.met_role, r.tech_stack,
           r.cv_handed ?? 0, r.notes, r.photo_data, r.follow_up_date, r.visited_at, r.created_at
+        )
+    )
+  );
+
+  await runInBatches(
+    interviews.map((r) =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO interviews (
+            id, company_id, stage, scheduled_at, meeting_url, location,
+            interviewers, salary_range, outcome, feedback, notes, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .bind(
+          r.id, r.company_id, r.stage ?? 'hr', r.scheduled_at, r.meeting_url, r.location,
+          r.interviewers, r.salary_range, r.outcome ?? 'scheduled', r.feedback, r.notes, r.created_at, r.updated_at
         )
     )
   );

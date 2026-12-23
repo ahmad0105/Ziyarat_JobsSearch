@@ -15,7 +15,7 @@ dist/
 !.dev.vars.example
 worker-configuration.d.ts
 
-# Collector data (large/local)
+# Collector data (large/local) & D1 SQL backups
 collector/jeddah_places.geojson
 collector/jeddah_places.geojson.part
 collector/jeddah_places.geojson.state
@@ -23,6 +23,7 @@ collector/companies.csv
 collector/*.csv
 collector/*.geojson
 collector/*.state
+backup-*.sql
 
 # OS / Editor
 .DS_Store

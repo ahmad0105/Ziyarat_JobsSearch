@@ -12,17 +12,75 @@ import { useOfflineQueue } from './lib/offlineQueue';
 
 const VALID_TABS = new Set<NavTab>(['today', 'companies', 'templates', 'cv', 'map', 'stats', 'settings']);
 
-function parseRouteFromHash(): { tab: NavTab; companyId: string | null } {
-  const raw = window.location.hash.replace(/^#\/?/, '').trim();
-  if (!raw) return { tab: 'today', companyId: null };
-  const [segment, id] = raw.split('/');
+interface ParsedRoute {
+  tab: NavTab;
+  companyId: string | null;
+  quickAddText: string | null;
+  initialStatus: string | null;
+  initialHiringStage: string | null;
+  startTour: boolean;
+}
+
+function parseRouteFromUrl(): ParsedRoute {
+  // Check top-level query params (used by PWA share_target & iOS Shortcuts)
+  const searchParams = new URLSearchParams(window.location.search);
+  const sharedParts = [
+    searchParams.get('title'),
+    searchParams.get('text'),
+    searchParams.get('url'),
+    searchParams.get('quickAdd'),
+  ]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean);
+
+  if (sharedParts.length > 0) {
+    // Clean URL search params so refresh doesn't re-trigger
+    window.history.replaceState({}, '', `${window.location.pathname}#/companies`);
+    return {
+      tab: 'companies',
+      companyId: null,
+      quickAddText: sharedParts.join('\n'),
+      initialStatus: null,
+      initialHiringStage: null,
+      startTour: false,
+    };
+  }
+
+  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!rawHash) {
+    return { tab: 'today', companyId: null, quickAddText: null, initialStatus: null, initialHiringStage: null, startTour: false };
+  }
+
+  const [pathPart, queryPart] = rawHash.split('?');
+  const hashParams = new URLSearchParams(queryPart ?? '');
+  const [segment, id] = pathPart.split('/');
+
+  const quickAddHash = hashParams.get('quickAdd')?.trim() || null;
+  const initialStatus = hashParams.get('status')?.trim() || null;
+  const initialHiringStage = hashParams.get('hiring_stage')?.trim() || null;
+  const startTour = hashParams.get('tour') === '1';
+
   if (segment === 'companies' && id) {
-    return { tab: 'companies', companyId: decodeURIComponent(id) };
+    return {
+      tab: 'companies',
+      companyId: decodeURIComponent(id),
+      quickAddText: null,
+      initialStatus: null,
+      initialHiringStage: null,
+      startTour: false,
+    };
   }
   if (VALID_TABS.has(segment as NavTab)) {
-    return { tab: segment as NavTab, companyId: null };
+    return {
+      tab: segment as NavTab,
+      companyId: null,
+      quickAddText: quickAddHash,
+      initialStatus,
+      initialHiringStage,
+      startTour,
+    };
   }
-  return { tab: 'today', companyId: null };
+  return { tab: 'today', companyId: null, quickAddText: null, initialStatus: null, initialHiringStage: null, startTour: false };
 }
 
 function buildHash(tab: NavTab, companyId: string | null): string {
@@ -31,10 +89,17 @@ function buildHash(tab: NavTab, companyId: string | null): string {
 }
 
 export default function App() {
-  const initialRoute = parseRouteFromHash();
+  const initialRoute = parseRouteFromUrl();
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialRoute.companyId);
-  const [openAddOnCompanies, setOpenAddOnCompanies] = useState(false);
+  const [openAddOnCompanies, setOpenAddOnCompanies] = useState(Boolean(initialRoute.quickAddText));
+  const [quickAddText, setQuickAddText] = useState<string | null>(initialRoute.quickAddText);
+  const [initialCompanyFilter, setInitialCompanyFilter] = useState<{ status?: string; hiringStage?: string } | null>(
+    initialRoute.initialStatus || initialRoute.initialHiringStage
+      ? { status: initialRoute.initialStatus ?? undefined, hiringStage: initialRoute.initialHiringStage ?? undefined }
+      : null
+  );
+  const [autoStartTour, setAutoStartTour] = useState(initialRoute.startTour);
 
   const [dark, setDark] = useState(() => {
     const saved = localStorage.getItem('ziyarat_theme');
@@ -47,9 +112,22 @@ export default function App() {
 
   useEffect(() => {
     const onHashChange = () => {
-      const route = parseRouteFromHash();
+      const route = parseRouteFromUrl();
       setActiveTab(route.tab);
       setSelectedCompanyId(route.companyId);
+      if (route.quickAddText) {
+        setQuickAddText(route.quickAddText);
+        setOpenAddOnCompanies(true);
+      }
+      if (route.initialStatus || route.initialHiringStage) {
+        setInitialCompanyFilter({
+          status: route.initialStatus ?? undefined,
+          hiringStage: route.initialHiringStage ?? undefined,
+        });
+      }
+      if (route.startTour) {
+        setAutoStartTour(true);
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -109,16 +187,31 @@ export default function App() {
       ) : activeTab === 'today' ? (
         <TodayPage
           onOpenCompany={handleOpenCompany}
-          onGoCompanies={(openAdd) => {
-            setOpenAddOnCompanies(Boolean(openAdd));
+          onGoCompanies={(opts) => {
+            if (typeof opts === 'boolean') {
+              setOpenAddOnCompanies(opts);
+            } else if (opts) {
+              setOpenAddOnCompanies(Boolean(opts.openAdd));
+              setInitialCompanyFilter({ status: opts.status, hiringStage: opts.hiringStage });
+            }
             handleNavigate('companies');
+          }}
+          onStartTour={() => {
+            setAutoStartTour(true);
+            handleNavigate('map');
           }}
         />
       ) : activeTab === 'companies' ? (
         <CompaniesPage
           onOpenCompany={handleOpenCompany}
           initialOpenAdd={openAddOnCompanies}
-          onConsumedOpenAdd={() => setOpenAddOnCompanies(false)}
+          initialQuickAddText={quickAddText}
+          initialFilter={initialCompanyFilter}
+          onConsumedOpenAdd={() => {
+            setOpenAddOnCompanies(false);
+            setQuickAddText(null);
+          }}
+          onConsumedFilter={() => setInitialCompanyFilter(null)}
         />
       ) : activeTab === 'templates' ? (
         <TemplatesPage />
@@ -127,7 +220,11 @@ export default function App() {
       ) : activeTab === 'settings' ? (
         <SettingsPage />
       ) : activeTab === 'map' ? (
-        <MapPage onOpenCompany={handleOpenCompany} />
+        <MapPage
+          onOpenCompany={handleOpenCompany}
+          initialStartTour={autoStartTour}
+          onConsumedStartTour={() => setAutoStartTour(false)}
+        />
       ) : (
         <StatsPage onOpenCompany={handleOpenCompany} />
       )}

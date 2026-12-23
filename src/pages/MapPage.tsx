@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   LocateFixed,
   MapPin,
   Navigation,
   Phone,
   RefreshCw,
+  Route,
+  Square,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { Company, PipelineStatus } from '../../shared/types';
+import { buildMultiStopGoogleMapsUrl, optimizeRoute } from '../lib/ics';
+import type { MapPin as MapPinItem, PipelineStatus } from '../../shared/types';
 import {
+  ACCESS_TYPE_LABELS,
+  HIRING_STAGE_LABELS,
   JEDDAH_DISTRICTS,
   PHONE_TYPE_LABELS,
   PIPELINE_LABELS,
@@ -20,14 +28,13 @@ import {
 
 interface MapPageProps {
   onOpenCompany: (id: string) => void;
+  initialStartTour?: boolean;
+  onConsumedStartTour?: () => void;
 }
 
-interface ListResponse {
-  items: Company[];
+interface MapPinsResponse {
+  pins: MapPinItem[];
   total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
 }
 
 // Minimal runtime shape for Google Maps JS API (loaded dynamically only when key is provided)
@@ -111,25 +118,24 @@ interface ClusterBucket {
   id: string;
   lat: number;
   lng: number;
-  items: Company[];
+  items: MapPinItem[];
 }
 
-function clusterCompanies(companies: Company[], zoom: number): ClusterBucket[] {
+function clusterCompanies(companies: MapPinItem[], zoom: number): ClusterBucket[] {
   if (zoom >= 15 || companies.length <= 1) {
     return companies.map((c) => ({
       id: c.id,
-      lat: c.lat as number,
-      lng: c.lng as number,
+      lat: c.lat,
+      lng: c.lng,
       items: [c],
     }));
   }
 
   // Grid-based clustering scaled by zoom level
   const cellDeg = (360 / Math.pow(2, zoom)) * 0.45;
-  const buckets = new Map<string, Company[]>();
+  const buckets = new Map<string, MapPinItem[]>();
 
   for (const c of companies) {
-    if (c.lat === null || c.lng === null) continue;
     const gx = Math.floor(c.lat / cellDeg);
     const gy = Math.floor(c.lng / cellDeg);
     const key = `${gx}:${gy}`;
@@ -140,17 +146,27 @@ function clusterCompanies(companies: Company[], zoom: number): ClusterBucket[] {
 
   const result: ClusterBucket[] = [];
   for (const [key, list] of buckets.entries()) {
-    const avgLat = list.reduce((acc, x) => acc + (x.lat as number), 0) / list.length;
-    const avgLng = list.reduce((acc, x) => acc + (x.lng as number), 0) / list.length;
+    const avgLat = list.reduce((acc, x) => acc + x.lat, 0) / list.length;
+    const avgLng = list.reduce((acc, x) => acc + x.lng, 0) / list.length;
     result.push({ id: key, lat: avgLat, lng: avgLng, items: list });
   }
   return result;
 }
 
-export function MapPage({ onOpenCompany }: MapPageProps) {
+function pinFillColor(comp: MapPinItem, isInTour: boolean): string {
+  if (isInTour) return '#1d4ed8';
+  if (comp.hiring_stage === 'interview' || comp.hiring_stage === 'tech_test' || comp.hiring_stage === 'offer') {
+    return '#7c3aed';
+  }
+  if (comp.pipeline_status === 'visited' || comp.pipeline_status === 'follow_up') return '#0284c7';
+  if (comp.pipeline_status === 'visit_scheduled') return '#d97706';
+  return comp.company_class === 'A' ? '#059669' : '#ea580c';
+}
+
+export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }: MapPageProps) {
   const effectiveKey = getEnvMapsKey();
 
-  const [companies, setCompanies] = useState<Company[]>([]);
+  const [companies, setCompanies] = useState<MapPinItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -160,8 +176,13 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   const [districtFilter, setDistrictFilter] = useState('');
   const districtSelectRef = useRef<HTMLSelectElement>(null);
 
+  // Active Tour Mode (Multi-stop route planner)
+  const [tourMode, setTourMode] = useState(false);
+  const [tourIds, setTourIds] = useState<string[]>([]);
+  const [tourStepIdx, setTourStepIdx] = useState(0);
+
   // Selected company on map
-  const [selected, setSelected] = useState<Company | null>(null);
+  const [selected, setSelected] = useState<MapPinItem | null>(null);
 
   // User location for sorting nearest companies in fallback or centering map
   const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
@@ -181,20 +202,8 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const first = await apiFetch<ListResponse>('/api/companies?class=active&limit=50&page=1');
-      let all = [...first.items];
-      const maxPages = Math.min(first.totalPages, 6);
-      if (maxPages > 1) {
-        const rest = await Promise.all(
-          Array.from({ length: maxPages - 1 }, (_, idx) =>
-            apiFetch<ListResponse>(`/api/companies?class=active&limit=50&page=${idx + 2}`)
-          )
-        );
-        for (const r of rest) {
-          all = all.concat(r.items);
-        }
-      }
-      setCompanies(all.filter((c) => c.lat !== null && c.lng !== null));
+      const res = await apiFetch<MapPinsResponse>('/api/companies/map-pins');
+      setCompanies(res.pins ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركات للخريطة');
     } finally {
@@ -205,6 +214,20 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
   useEffect(() => {
     fetchGeocodedCompanies();
   }, []);
+
+  useEffect(() => {
+    if (initialStartTour && !loading && companies.length > 0) {
+      const scheduled = companies.filter((c) => c.pipeline_status === 'visit_scheduled').slice(0, 9);
+      if (scheduled.length > 0) {
+        setTourIds(scheduled.map((c) => c.id));
+        setTourStepIdx(0);
+        setTourMode(true);
+      } else {
+        setTourMode(true);
+      }
+      onConsumedStartTour?.();
+    }
+  }, [initialStartTour, loading, companies, onConsumedStartTour]);
 
   const filtered = useMemo(() => {
     return companies.filter((c) => {
@@ -221,10 +244,36 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
     return filtered
       .map((c) => ({
         company: c,
-        distanceKm: Number(haversineKm(origin.lat, origin.lng, c.lat as number, c.lng as number).toFixed(1)),
+        distanceKm: Number(haversineKm(origin.lat, origin.lng, c.lat, c.lng).toFixed(1)),
       }))
       .sort((a, b) => a.distanceKm - b.distanceKm);
   }, [filtered, userPos]);
+
+  const tourIdSet = useMemo(() => new Set(tourIds), [tourIds]);
+
+  const optimizedTour = useMemo(() => {
+    const picked = companies.filter((c) => tourIdSet.has(c.id));
+    return optimizeRoute(picked, userPos);
+  }, [companies, tourIdSet, userPos]);
+
+  const toggleTourStop = (id: string) => {
+    setTourIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 9) return prev;
+      return [...prev, id];
+    });
+    setTourStepIdx(0);
+  };
+
+  const pickNearestUnvisited = (count = 5) => {
+    const picks = nearestList
+      .filter(({ company }) => company.pipeline_status === 'new' || company.pipeline_status === 'called' || company.pipeline_status === 'visit_scheduled')
+      .slice(0, count)
+      .map(({ company }) => company.id);
+    setTourIds(picks);
+    setTourStepIdx(0);
+    setTourMode(true);
+  };
 
   // Load Google Maps script when key is available
   useEffect(() => {
@@ -377,18 +426,14 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
         markersRef.current.push(marker);
       } else {
         const comp = bucket.items[0];
-        const fillColor =
-          comp.company_class === 'A'
-            ? '#059669'
-            : comp.company_class === 'B'
-            ? '#d97706'
-            : '#78716c';
+        const inTour = tourIdSet.has(comp.id);
+        const fillColor = pinFillColor(comp, inTour);
         const marker = new gmaps.Marker({
           position: { lat: bucket.lat, lng: bucket.lng },
           map,
           icon: {
             path: gmaps.SymbolPath.CIRCLE,
-            scale: selected?.id === comp.id ? 11 : 8.5,
+            scale: selected?.id === comp.id || inTour ? 11 : 8.5,
             fillColor,
             fillOpacity: 0.95,
             strokeColor: '#ffffff',
@@ -403,7 +448,7 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
         markersRef.current.push(marker);
       }
     }
-  }, [mapsReady, filtered, zoomLevel, selected]);
+  }, [mapsReady, filtered, zoomLevel, selected, tourIdSet]);
 
   const handleLocateMe = () => {
     setGeoError(null);
@@ -435,9 +480,9 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
     );
   };
 
-  const handleFocusOnMap = (comp: Company) => {
+  const handleFocusOnMap = (comp: MapPinItem) => {
     setSelected(comp);
-    if (mapRef.current && comp.lat !== null && comp.lng !== null) {
+    if (mapRef.current) {
       mapRef.current.panTo({ lat: comp.lat, lng: comp.lng });
       mapRef.current.setZoom(16);
       mapElRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -457,6 +502,18 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setTourMode((v) => !v)}
+            className={`touch-target px-3.5 rounded-xl text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors ${
+              tourMode
+                ? 'bg-blue-600 text-white'
+                : 'border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800'
+            }`}
+          >
+            <Route className="w-4 h-4" />
+            <span>جولة ميدانية{tourIds.length > 0 ? ` (${tourIds.length})` : ''}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleLocateMe}
             disabled={geoLoading}
             className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 hover:bg-stone-100 dark:hover:bg-stone-800 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5"
@@ -474,6 +531,121 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
           </button>
         </div>
       </div>
+
+      {/* Active Tour Mode Panel */}
+      {tourMode && (
+        <section className="p-4 rounded-2xl bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-sm text-blue-950 dark:text-blue-100 flex items-center gap-1.5">
+                <Route className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>وضع الجولة الميدانية ({optimizedTour.ordered.length}/9 محطات)</span>
+              </h3>
+              <p className="text-xs text-blue-800/80 dark:text-blue-300/80">
+                {optimizedTour.ordered.length > 0
+                  ? `مسار مرتب تلقائياً لأقصر مسافة (~${optimizedTour.totalKm} كم)`
+                  : 'اختر حتى 9 شركات من القائمة بالأسفل أو اضغط «أقرب 5 لم تُزر»'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => pickNearestUnvisited(5)}
+                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+              >
+                أقرب 5 لم تُزر
+              </button>
+              {tourIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setTourIds([]); setTourStepIdx(0); }}
+                  className="px-2.5 py-1.5 rounded-xl border border-blue-300 dark:border-blue-800 text-xs text-blue-800 dark:text-blue-200"
+                >
+                  مسح
+                </button>
+              )}
+            </div>
+          </div>
+
+          {optimizedTour.ordered.length > 0 && (() => {
+            const safeIdx = Math.min(tourStepIdx, optimizedTour.ordered.length - 1);
+            const cur = optimizedTour.ordered[safeIdx];
+            return (
+              <div className="p-3.5 rounded-xl bg-white dark:bg-stone-900 border border-blue-200 dark:border-blue-900 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200">
+                    المحطة {safeIdx + 1} من {optimizedTour.ordered.length}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeIdx === 0}
+                      onClick={() => {
+                        const prev = Math.max(0, safeIdx - 1);
+                        setTourStepIdx(prev);
+                        handleFocusOnMap(optimizedTour.ordered[prev]);
+                      }}
+                      className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700 disabled:opacity-40"
+                      aria-label="المحطة السابقة"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeIdx >= optimizedTour.ordered.length - 1}
+                      onClick={() => {
+                        const next = Math.min(optimizedTour.ordered.length - 1, safeIdx + 1);
+                        setTourStepIdx(next);
+                        handleFocusOnMap(optimizedTour.ordered[next]);
+                      }}
+                      className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-700 disabled:opacity-40"
+                      aria-label="المحطة التالية"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <div className="font-bold text-sm">{cur.name_display}</div>
+                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                    {cur.district || cur.address || 'جدة'}
+                    {cur.access_type !== 'unknown' ? ` · ${ACCESS_TYPE_LABELS[cur.access_type]}` : ''}
+                    {cur.hub_building ? ` · ${cur.hub_building}` : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${cur.lat},${cur.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="touch-target px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>اتجاهات لهذه المحطة</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCompany(cur.id)}
+                    className="touch-target px-3.5 rounded-xl bg-stone-100 dark:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>فتح لتسجيل الزيارة</span>
+                  </button>
+                  <a
+                    href={buildMultiStopGoogleMapsUrl(optimizedTour.ordered, userPos)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="touch-target px-3 rounded-xl border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>المسار كاملاً</span>
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+      )}
 
       {/* Filter Strip: Class (A / B / الكل) + Pipeline Status */}
       <div className="flex flex-wrap items-center gap-2">
@@ -742,6 +914,16 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
                           لديهم مطورون
                         </span>
                       )}
+                      {comp.hiring_stage !== 'none' && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-medium">
+                          {HIRING_STAGE_LABELS[comp.hiring_stage]}
+                        </span>
+                      )}
+                      {comp.access_type !== 'unknown' && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+                          {ACCESS_TYPE_LABELS[comp.access_type]}
+                        </span>
+                      )}
                     </div>
 
                     <h4 className="font-bold text-sm sm:text-base leading-snug">{comp.name_display}</h4>
@@ -774,7 +956,21 @@ export function MapPage({ onOpenCompany }: MapPageProps) {
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-100 dark:border-stone-800">
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-100 dark:border-stone-800">
+                  {tourMode && (
+                    <button
+                      type="button"
+                      onClick={() => toggleTourStop(comp.id)}
+                      className={`touch-target px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1 ${
+                        tourIdSet.has(comp.id)
+                          ? 'bg-blue-600 text-white'
+                          : 'border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                      }`}
+                    >
+                      {tourIdSet.has(comp.id) ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                      <span>{tourIdSet.has(comp.id) ? 'في الجولة' : 'أضف للجولة'}</span>
+                    </button>
+                  )}
                   {effectiveKey && (
                     <button
                       type="button"

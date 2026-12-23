@@ -19,6 +19,9 @@ import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
 import type { Company, PhoneType } from '../../shared/types';
 import {
+  ACCESS_TYPE_LABELS,
+  HIRING_SIGNAL_LABELS,
+  HIRING_STAGE_LABELS,
   JEDDAH_DISTRICTS,
   PHONE_TYPE_LABELS,
   PIPELINE_LABELS,
@@ -29,7 +32,10 @@ import {
 interface CompaniesPageProps {
   onOpenCompany: (id: string) => void;
   initialOpenAdd?: boolean;
+  initialQuickAddText?: string | null;
+  initialFilter?: { status?: string; hiringStage?: string } | null;
   onConsumedOpenAdd?: () => void;
+  onConsumedFilter?: () => void;
 }
 
 interface ListResponse {
@@ -40,7 +46,14 @@ interface ListResponse {
   totalPages: number;
 }
 
-export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd }: CompaniesPageProps) {
+export function CompaniesPage({
+  onOpenCompany,
+  initialOpenAdd,
+  initialQuickAddText,
+  initialFilter,
+  onConsumedOpenAdd,
+  onConsumedFilter,
+}: CompaniesPageProps) {
   const [items, setItems] = useState<Company[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -51,14 +64,17 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
   // Filters
   const [q, setQ] = useState('');
   const [cls, setCls] = useState('active');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(initialFilter?.status ?? '');
+  const [hiringStage, setHiringStage] = useState(initialFilter?.hiringStage ?? '');
+  const [accessType, setAccessType] = useState('');
+  const [hiringSignal, setHiringSignal] = useState('');
   const [district, setDistrict] = useState('');
   const [hasDev, setHasDev] = useState('');
   const [hasPhone, setHasPhone] = useState('');
   const [hasEmail, setHasEmail] = useState('');
   const [phoneType, setPhoneType] = useState<'' | PhoneType>('');
   const [lastContact, setLastContact] = useState('');
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(Boolean(initialFilter?.status || initialFilter?.hiringStage));
 
   // Geolocation (Nearest to me)
   const [geo, setGeo] = useState<{ lat: number; lng: number; maxKm: number } | null>(null);
@@ -99,15 +115,31 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
   // CSV Import Modal
   const [showImport, setShowImport] = useState(false);
   const [showDedup, setShowDedup] = useState(false);
+  const [pendingCsvRows, setPendingCsvRows] = useState<Record<string, string>[] | null>(null);
+  const [importPreview, setImportPreview] = useState<{ total: number; will_insert: number; will_update: number } | null>(null);
+  const [lastBatchId, setLastBatchId] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; inserted: number; updated: number; running: boolean; error?: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (initialOpenAdd) {
       setShowAdd(true);
+      if (initialQuickAddText) {
+        setPasteText(initialQuickAddText);
+        setAddMode('paste');
+      }
       onConsumedOpenAdd?.();
     }
-  }, [initialOpenAdd, onConsumedOpenAdd]);
+  }, [initialOpenAdd, initialQuickAddText, onConsumedOpenAdd]);
+
+  useEffect(() => {
+    if (initialFilter) {
+      if (initialFilter.status !== undefined) setStatus(initialFilter.status);
+      if (initialFilter.hiringStage !== undefined) setHiringStage(initialFilter.hiringStage);
+      setShowFilters(true);
+      onConsumedFilter?.();
+    }
+  }, [initialFilter, onConsumedFilter]);
 
   useEffect(() => {
     saveDraft('new_company', addForm);
@@ -123,6 +155,9 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
       sp.set('class', cls);
       if (q.trim()) sp.set('q', q.trim());
       if (status) sp.set('status', status);
+      if (hiringStage) sp.set('hiring_stage', hiringStage);
+      if (accessType) sp.set('access_type', accessType);
+      if (hiringSignal) sp.set('hiring_signal', hiringSignal);
       if (district) sp.set('district', district);
       if (hasDev) sp.set('has_developers', hasDev);
       if (hasPhone) sp.set('has_phone', hasPhone);
@@ -154,7 +189,7 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
     }, 180);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, cls, status, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, geo]);
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, geo]);
 
   const handleNearestMe = () => {
     if (geo) {
@@ -193,6 +228,9 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
       email: parsed.emails[0] ?? prev.email,
       website: parsed.website || prev.website,
       cr_number: parsed.crNumber || prev.cr_number,
+      district: parsed.district || prev.district,
+      lat: parsed.lat ?? (prev as { lat?: number | null }).lat,
+      lng: parsed.lng ?? (prev as { lng?: number | null }).lng,
       notes: parsed.notes,
       source_type: 'manual_paste',
     }));
@@ -241,6 +279,29 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
       return;
     }
 
+    setPendingCsvRows(rows);
+    setImportProgress(null);
+    setLastBatchId(null);
+    try {
+      const sourceIds = rows.map((r) => (r.source_id || '').trim()).filter(Boolean);
+      const prev = await apiFetch<{ total_with_source_id: number; will_insert: number; will_update: number }>(
+        '/api/companies/import-preview',
+        { method: 'POST', body: JSON.stringify({ source_ids: sourceIds }) }
+      );
+      setImportPreview({
+        total: rows.length,
+        will_update: prev.will_update,
+        will_insert: rows.length - prev.will_update,
+      });
+    } catch {
+      setImportPreview({ total: rows.length, will_insert: rows.length, will_update: 0 });
+    }
+  };
+
+  const handleConfirmCsvImport = async () => {
+    if (!pendingCsvRows || pendingCsvRows.length === 0) return;
+    const rows = pendingCsvRows;
+    const batchId = `batch_${Date.now()}`;
     let inserted = 0;
     let updated = 0;
     const chunkSize = 25;
@@ -251,7 +312,7 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
         const chunk = rows.slice(i, i + chunkSize);
         const res = await apiFetch<{ inserted: number; updated: number }>('/api/companies/import-chunk', {
           method: 'POST',
-          body: JSON.stringify({ rows: chunk }),
+          body: JSON.stringify({ rows: chunk, batch_id: batchId }),
         });
         inserted += res.inserted;
         updated += res.updated;
@@ -263,6 +324,9 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
           running: true,
         });
       }
+      setLastBatchId(batchId);
+      setPendingCsvRows(null);
+      setImportPreview(null);
       setImportProgress({ done: rows.length, total: rows.length, inserted, updated, running: false });
       fetchList(1);
     } catch (err) {
@@ -277,7 +341,17 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
     }
   };
 
-  const activeFilterCount = [status, district, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
+  const handleUndoLastImport = async () => {
+    if (!lastBatchId || !confirm('حذف الشركات الجديدة التي أُضيفت في آخر استيراد (دون المساس بما عدّلته)؟')) return;
+    const res = await apiFetch<{ deleted: number }>(`/api/companies/import-batch/${encodeURIComponent(lastBatchId)}`, {
+      method: 'DELETE',
+    });
+    setLastBatchId(null);
+    showToast(`تم التراجع وحذف ${res.deleted} شركة جديدة`);
+    fetchList(1);
+  };
+
+  const activeFilterCount = [status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
   const previewPhoneNorm = addForm.phone ? normalizeSaudiPhone(addForm.phone) : null;
   const previewPhoneType = previewPhoneNorm ? classifySaudiPhone(previewPhoneNorm) : null;
 
@@ -425,6 +499,46 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
             >
               <option value="">الكل</option>
               {Object.entries(PIPELINE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">مرحلة التوظيف</label>
+            <select
+              value={hiringStage}
+              onChange={(e) => setHiringStage(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              <option value="active_hiring">نشط (مقابلة / اختبار / عرض)</option>
+              {Object.entries(HIRING_STAGE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">سياسة الدخول</label>
+            <select
+              value={accessType}
+              onChange={(e) => setAccessType(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              {Object.entries(ACCESS_TYPE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">إشارة التوظيف</label>
+            <select
+              value={hiringSignal}
+              onChange={(e) => setHiringSignal(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">الكل</option>
+              {Object.entries(HIRING_SIGNAL_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
             </select>
@@ -898,6 +1012,22 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
               }}
               className="w-full text-sm file:ml-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:bg-teal-700 file:text-white file:font-medium"
             />
+            {importPreview && (
+              <div className="p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 text-xs space-y-2">
+                <div className="font-bold text-teal-900 dark:text-teal-200">معاينة قبل التنفيذ:</div>
+                <div className="flex justify-between">
+                  <span>إجمالي الصفوف: <strong>{importPreview.total}</strong></span>
+                  <span>جديد: <strong className="text-emerald-700 dark:text-emerald-400">{importPreview.will_insert}</strong> · تحديث: <strong className="text-sky-700 dark:text-sky-400">{importPreview.will_update}</strong></span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmCsvImport}
+                  className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm"
+                >
+                  تأكيد وبدء الاستيراد
+                </button>
+              </div>
+            )}
             {importProgress && (
               <div className="space-y-2 p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-xs">
                 <div className="flex justify-between">
@@ -912,7 +1042,18 @@ export function CompaniesPage({ onOpenCompany, initialOpenAdd, onConsumedOpenAdd
                 </div>
                 {importProgress.error && <div className="text-red-600">{importProgress.error}</div>}
                 {!importProgress.running && !importProgress.error && (
-                  <div className="text-emerald-700 dark:text-emerald-400 font-medium">اكتمل الاستيراد بنجاح ✓</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">اكتمل الاستيراد بنجاح ✓</span>
+                    {lastBatchId && importProgress.inserted > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleUndoLastImport}
+                        className="text-xs text-red-600 underline"
+                      >
+                        تراجع عن الدفعة
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

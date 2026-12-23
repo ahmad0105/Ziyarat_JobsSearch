@@ -1,8 +1,14 @@
 export type CompanyClass = 'A' | 'B' | 'excluded';
 export type HasDevelopers = 'yes' | 'no' | 'unknown';
 export type PipelineStatus = 'new' | 'called' | 'visit_scheduled' | 'visited' | 'follow_up';
+export type HiringStage = 'none' | 'interview' | 'tech_test' | 'offer' | 'hired' | 'rejected' | 'dormant';
+export type AccessType = 'open' | 'appointment_only' | 'remote_only' | 'unknown';
+export type HiringSignal = 'active' | 'none' | 'unknown';
 export type PhoneType = 'mobile' | 'landline' | 'unified' | 'toll_free' | 'other';
 export type ContactType = 'phone' | 'email';
+
+export type InterviewStage = 'hr' | 'technical' | 'system_design' | 'live_coding' | 'final' | 'offer';
+export type InterviewOutcome = 'scheduled' | 'passed' | 'rejected' | 'offer' | 'cancelled';
 
 export type CallOutcome =
   | 'no_answer'
@@ -29,6 +35,7 @@ export interface CompanyContact {
   phone_type: PhoneType | null;
   owner_name: string | null;
   owner_role: string | null;
+  linkedin_url?: string | null;
   is_primary: number;
   whatsapp_consent: number;
   whatsapp_consent_at: string | null;
@@ -63,6 +70,16 @@ export interface Company {
   has_developers: HasDevelopers;
   place_id: string | null;
   pipeline_status: PipelineStatus;
+  hiring_stage?: HiringStage;
+  access_type?: AccessType;
+  work_hours?: string | null;
+  careers_url?: string | null;
+  application_url?: string | null;
+  referred_by?: string | null;
+  detected_tech_stack?: string | null;
+  hiring_signal?: HiringSignal;
+  hub_building?: string | null;
+  import_batch_id?: string | null;
   do_not_contact: number;
   confidence: number | null;
   low_confidence: number;
@@ -84,6 +101,52 @@ export interface Company {
   primary_phone_type?: PhoneType | null;
   primary_email?: string | null;
   phone_types?: PhoneType[];
+}
+
+export interface MapPin {
+  id: string;
+  name_display: string;
+  company_class: CompanyClass;
+  pipeline_status: PipelineStatus;
+  hiring_stage: HiringStage;
+  access_type: AccessType;
+  district: string | null;
+  address: string | null;
+  hub_building: string | null;
+  category: string | null;
+  specialty: string | null;
+  has_developers: HasDevelopers;
+  hiring_signal: HiringSignal;
+  lat: number;
+  lng: number;
+  primary_phone: string | null;
+  primary_phone_type: PhoneType | null;
+  primary_email: string | null;
+  next_follow_up_at: string | null;
+  last_contact_at: string | null;
+}
+
+export interface InterviewRecord {
+  id: string;
+  company_id: string;
+  company_name?: string;
+  stage: InterviewStage;
+  scheduled_at: string | null;
+  meeting_url: string | null;
+  location: string | null;
+  interviewers: string | null;
+  salary_range: string | null;
+  outcome: InterviewOutcome;
+  feedback: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DailyTargets {
+  calls: number;
+  visits: number;
+  followups: number;
 }
 
 export interface CallRecord {

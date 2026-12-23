@@ -10,8 +10,10 @@ statsRouter.get('/stats', async (c) => {
   const [
     classRes,
     pipelineRes,
+    hiringRes,
     callOutcomesRes,
     visitOutcomesRes,
+    cvHandedRes,
     messagesRes,
     phoneTypesRes,
     districtsRes,
@@ -31,6 +33,12 @@ statsRouter.get('/stats', async (c) => {
       GROUP BY pipeline_status
     `),
     db.prepare(`
+      SELECT COALESCE(hiring_stage, 'none') as hiring_stage, COUNT(*) as cnt
+      FROM companies
+      WHERE company_class != 'excluded'
+      GROUP BY COALESCE(hiring_stage, 'none')
+    `),
+    db.prepare(`
       SELECT outcome, COUNT(*) as cnt
       FROM calls
       GROUP BY outcome
@@ -39,6 +47,10 @@ statsRouter.get('/stats', async (c) => {
       SELECT outcome, COUNT(*) as cnt
       FROM visits
       GROUP BY outcome
+    `),
+    db.prepare(`
+      SELECT SUM(CASE WHEN cv_handed = 1 THEN 1 ELSE 0 END) as cv_handed_total
+      FROM visits
     `),
     db.prepare(`
       SELECT channel, COUNT(*) as cnt
@@ -59,7 +71,7 @@ statsRouter.get('/stats', async (c) => {
         AND TRIM(district) != ''
       GROUP BY district
       ORDER BY cnt DESC
-      LIMIT 10
+      LIMIT 12
     `),
   ]);
 
@@ -145,16 +157,55 @@ statsRouter.get('/stats', async (c) => {
     })
   );
 
+  const hiringStages: Record<string, number> = {
+    none: 0,
+    interview: 0,
+    tech_test: 0,
+    offer: 0,
+    hired: 0,
+    rejected: 0,
+    dormant: 0,
+  };
+  for (const row of hiringRes.results as { hiring_stage: string; cnt: number }[]) {
+    hiringStages[row.hiring_stage] = Number(row.cnt ?? 0);
+  }
+
+  const cvHandedTotal = Number(
+    (cvHandedRes.results[0] as { cv_handed_total?: number } | undefined)?.cv_handed_total ?? 0
+  );
+
+  const contactedCount =
+    (pipeline.called ?? 0) +
+    (pipeline.visit_scheduled ?? 0) +
+    (pipeline.visited ?? 0) +
+    (pipeline.follow_up ?? 0);
+  const visitedCount = (pipeline.visited ?? 0) + (pipeline.follow_up ?? 0);
+  const interviewingCount =
+    (hiringStages.interview ?? 0) +
+    (hiringStages.tech_test ?? 0) +
+    (hiringStages.offer ?? 0) +
+    (hiringStages.hired ?? 0);
+
   return c.json({
     totals: {
       all: Number(clsRow.total_all ?? 0),
       active: classes.A + classes.B,
       calls: totalCalls,
       visits: totalVisits,
+      cv_handed: cvHandedTotal,
       messages: totalMessages,
     },
     classes,
     pipeline,
+    hiring_stages: hiringStages,
+    funnel: {
+      active: classes.A + classes.B,
+      contacted: contactedCount,
+      visited: visitedCount,
+      interested: visitOutcomes.interested ?? 0,
+      interviewing: interviewingCount,
+      offers: (hiringStages.offer ?? 0) + (hiringStages.hired ?? 0),
+    },
     call_outcomes: callOutcomes,
     visit_outcomes: visitOutcomes,
     messages_by_channel: messagesByChannel,
@@ -239,11 +290,17 @@ statsRouter.get('/priority', async (c) => {
           ) THEN 5 ELSE 0 END) +
           (CASE WHEN c.last_contact_at IS NULL THEN 15 ELSE 0 END) +
           (CASE WHEN c.next_follow_up_at IS NOT NULL AND c.next_follow_up_at <= ? THEN 30 ELSE 0 END) +
-          (CASE WHEN c.low_confidence = 1 THEN -15 ELSE 0 END)
+          (CASE WHEN c.hiring_signal = 'active' THEN 20 ELSE 0 END) +
+          (CASE WHEN c.referred_by IS NOT NULL AND TRIM(c.referred_by) != '' THEN 20 ELSE 0 END) +
+          (CASE WHEN c.low_confidence = 1 THEN -15 ELSE 0 END) +
+          (CASE WHEN EXISTS (
+            SELECT 1 FROM visits v WHERE v.company_id = c.id AND v.outcome IN ('hopeless', 'no_openings')
+          ) THEN -35 ELSE 0 END)
         ) AS score
       FROM companies c
       WHERE c.company_class != 'excluded'
         AND c.do_not_contact = 0
+        AND COALESCE(c.hiring_stage, 'none') NOT IN ('rejected', 'dormant', 'hired')
       ORDER BY score DESC, c.updated_at DESC
       LIMIT 30`
     )

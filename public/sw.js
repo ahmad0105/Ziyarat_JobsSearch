@@ -1,16 +1,33 @@
-const CACHE_NAME = 'ziyarat-shell-v2';
-const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg'];
+const SHELL_CACHE = 'ziyarat-shell-v3';
+const API_CACHE = 'ziyarat-api-v1';
+const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
+
+const CACHEABLE_API_PREFIXES = [
+  '/api/today',
+  '/api/companies',
+  '/api/templates',
+  '/api/settings',
+  '/api/cvs',
+];
+
+function isCacheableApiGet(pathname) {
+  return CACHEABLE_API_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'));
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).then(() => self.skipWaiting())
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== SHELL_CACHE && k !== API_CACHE)
+          .map((k) => caches.delete(k))
+      )
     ).then(() => self.clients.claim())
   );
 });
@@ -19,23 +36,38 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== 'GET' ||
-    url.pathname.startsWith('/api/') ||
+    url.origin !== self.location.origin ||
     url.pathname.startsWith('/cv/') ||
     url.pathname.startsWith('/cdn-cgi/')
   ) {
     return;
   }
+
+  // Network-first with offline JSON read cache for safe API endpoints
+  if (url.pathname.startsWith('/api/')) {
+    if (!isCacheableApiGet(url.pathname)) return;
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && !res.redirected && res.type === 'basic' && ct.includes('application/json')) {
+            const clone = res.clone();
+            caches.open(API_CACHE).then((cache) => cache.put(event.request, clone));
+          }
+          return res;
+        })
+        .catch(() => caches.open(API_CACHE).then((cache) => cache.match(event.request)))
+    );
+    return;
+  }
+
+  // Shell & static assets: network-first, fallback to cache
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        if (
-          res.ok &&
-          !res.redirected &&
-          res.type === 'basic' &&
-          url.origin === self.location.origin
-        ) {
+        if (res.ok && !res.redirected && res.type === 'basic') {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone));
         }
         return res;
       })
