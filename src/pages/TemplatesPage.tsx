@@ -2,7 +2,19 @@ import { useEffect, useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { renderTemplate } from '../../shared/utils';
 import type { MessageTemplate, TemplateStage } from '../../shared/types';
+
+const TEMPLATE_VARS = [
+  { key: '{contact_name}', label: 'اسم الشخص' },
+  { key: '{company_name}', label: 'اسم الشركة' },
+  { key: '{activity}', label: 'النشاط' },
+  { key: '{my_name}', label: 'اسمي' },
+  { key: '{cv_link}', label: 'رابط السيرة' },
+  { key: '{github}', label: 'GitHub' },
+  { key: '{linkedin}', label: 'LinkedIn' },
+  { key: '{phone}', label: 'جوالي' },
+];
 
 const STAGE_LABELS: Record<TemplateStage, string> = {
   first_contact: 'تواصل أولي',
@@ -80,7 +92,7 @@ export function TemplatesPage() {
           <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">
             المتغيرات المتاحة:{' '}
             <code dir="ltr" className="text-[11px] bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded">
-              {'{contact_name} {company_name} {activity} {my_name} {cv_link}'}
+              {'{contact_name} {company_name} {activity} {my_name} {cv_link} {github} {linkedin} {phone}'}
             </code>
           </p>
         </div>
@@ -145,6 +157,21 @@ export function TemplatesPage() {
               className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
             />
           </div>
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-stone-500">اضغط لإدراج متغير مباشرة داخل الرسالة:</div>
+            <div className="flex flex-wrap gap-1.5">
+              {TEMPLATE_VARS.map((v) => (
+                <button
+                  key={v.key}
+                  type="button"
+                  onClick={() => setEditing({ ...editing, body: `${editing.body ?? ''}${editing.body && !editing.body.endsWith(' ') ? ' ' : ''}${v.key}` })}
+                  className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800 text-[11px] font-medium hover:bg-teal-100"
+                >
+                  + {v.label} <code dir="ltr" className="opacity-70">{v.key}</code>
+                </button>
+              ))}
+            </div>
+          </div>
           <textarea
             rows={5}
             dir={editing.lang === 'en' ? 'ltr' : 'rtl'}
@@ -153,6 +180,26 @@ export function TemplatesPage() {
             onChange={(e) => setEditing({ ...editing, body: e.target.value })}
             className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
           />
+          {editing.body?.trim() && (
+            <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-dashed border-stone-300 dark:border-stone-700 space-y-1">
+              <div className="text-[11px] font-bold text-stone-500">معاينة حيّة (بيانات تجريبية):</div>
+              <pre
+                dir={editing.lang === 'en' ? 'ltr' : 'rtl'}
+                className="whitespace-pre-wrap font-sans text-xs text-stone-700 dark:text-stone-200"
+              >
+                {renderTemplate(editing.body, {
+                  contact_name: editing.lang === 'en' ? 'Ahmed' : 'فريق التوظيف',
+                  company_name: editing.lang === 'en' ? 'Tech Co' : 'شركة تقنية',
+                  activity: editing.lang === 'en' ? 'Software Development' : 'تطوير البرمجيات',
+                  my_name: editing.lang === 'en' ? 'Ahmad Alhashmi' : 'أحمد الهاشمي',
+                  cv_link: `${window.location.origin}/cv/demo`,
+                  github: 'https://github.com/username',
+                  linkedin: 'https://linkedin.com/in/username',
+                  phone: '+966500000000',
+                }).text}
+              </pre>
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"

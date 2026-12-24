@@ -495,15 +495,16 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const handleShareCvFile = async () => {
     const cv = cvs.find((x) => x.id === outCvId && x.is_revoked === 0);
     if (!cv) return;
-    const url = `${window.location.origin}/cv/${cv.share_token}`;
+    const publicUrl = `${window.location.origin}/cv/${cv.share_token}?c=${encodeURIComponent(companyId)}`;
     try {
-      const res = await fetch(url);
+      // Use ?self=1 so fetching the file to attach does not count as a recruiter view
+      const res = await fetch(`${window.location.origin}/cv/${cv.share_token}?self=1`);
       const blob = await res.blob();
       const file = new File([blob], cv.filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({ title: cv.label, files: [file] });
       } else if (navigator.share) {
-        await navigator.share({ title: cv.label, url });
+        await navigator.share({ title: cv.label, url: publicUrl });
       }
     } catch { /* cancelled */ }
   };
@@ -726,24 +727,42 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       {/* SUBTAB 1: OVERVIEW (Doorstep Brief + Contacts + Info + Timeline + Provenance) */}
       {subTab === 'overview' && (
         <div className="space-y-4">
-          {/* Doorstep Pre-Visit & Hiring Brief */}
-          <section className="p-4 rounded-2xl bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-900/60 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-bold text-sm text-teal-900 dark:text-teal-200">
-                ملخص قبل الدخول ومسار التوظيف
-              </h3>
-              {company.careers_url && (
-                <a
-                  href={company.careers_url.startsWith('http') ? company.careers_url : `https://${company.careers_url}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-2.5 py-1 rounded-lg bg-teal-700 text-white text-xs font-medium inline-flex items-center gap-1"
-                >
-                  <span>صفحة الوظائف</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-            </div>
+          {/* Doorstep Pre-Visit & Hiring Brief (collapsible accordion on mobile) */}
+          <details className="group rounded-2xl bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-900/60 overflow-hidden" open>
+            <summary className="list-none cursor-pointer p-4 flex flex-wrap items-center justify-between gap-2 select-none">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-bold text-sm text-teal-900 dark:text-teal-200">
+                  ملخص قبل الدخول ومسار التوظيف
+                </h3>
+                {company.hiring_stage && company.hiring_stage !== 'none' && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-medium">
+                    {HIRING_STAGE_LABELS[company.hiring_stage]}
+                  </span>
+                )}
+                {company.access_type && company.access_type !== 'unknown' && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-white/80 dark:bg-stone-900 text-stone-600 dark:text-stone-300">
+                    {ACCESS_TYPE_LABELS[company.access_type]}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {company.careers_url && (
+                  <a
+                    href={company.careers_url.startsWith('http') ? company.careers_url : `https://${company.careers_url}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="px-2.5 py-1 rounded-lg bg-teal-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <span>صفحة الوظائف</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                <span className="text-xs text-teal-700 dark:text-teal-400 group-open:hidden">عرض ▾</span>
+                <span className="text-xs text-teal-700 dark:text-teal-400 hidden group-open:inline">إخفاء ▴</span>
+              </div>
+            </summary>
+            <div className="px-4 pb-4 space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
                 <label className="block text-[11px] text-stone-500 mb-1">مرحلة التوظيف</label>
@@ -838,10 +857,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                 </div>
               );
             })()}
-          </section>
+            </div>
+          </details>
 
-          {/* Phase 3 Verification & Website Tools */}
-          <CompanyPhase3Tools company={company} onUpdated={loadAll} />
+          {/* Phase 3 Verification & Website Tools (collapsed by default to keep Contacts visible first) */}
+          <details className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 overflow-hidden">
+            <summary className="list-none cursor-pointer px-4 py-3 flex items-center justify-between gap-2 text-sm font-bold select-none">
+              <span>أدوات التحقق (Google Places وجلب الموقع)</span>
+              <span className="text-xs font-normal text-stone-500 group-open:hidden">فتح ▾</span>
+              <span className="text-xs font-normal text-stone-500 hidden group-open:inline">إغلاق ▴</span>
+            </summary>
+            <div className="p-2 pt-0">
+              <CompanyPhase3Tools company={company} onUpdated={loadAll} />
+            </div>
+          </details>
 
           {/* Contacts */}
           <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ClipboardPaste,
+  ExternalLink,
   Filter,
   GitMerge,
   LocateFixed,
+  MessageCircle,
   Navigation,
   Phone,
   Plus,
@@ -46,6 +48,34 @@ interface ListResponse {
   totalPages: number;
 }
 
+const FILTERS_STORAGE_KEY = 'ziyarat_companies_filters_v1';
+
+interface SavedFilters {
+  q: string;
+  cls: string;
+  status: string;
+  hiringStage: string;
+  accessType: string;
+  hiringSignal: string;
+  district: string;
+  hasDev: string;
+  hasPhone: string;
+  hasEmail: string;
+  phoneType: '' | PhoneType;
+  lastContact: string;
+  sort: string;
+  page: number;
+}
+
+function loadSavedFilters(): Partial<SavedFilters> {
+  try {
+    const raw = sessionStorage.getItem(FILTERS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Partial<SavedFilters>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function CompaniesPage({
   onOpenCompany,
   initialOpenAdd,
@@ -54,26 +84,28 @@ export function CompaniesPage({
   onConsumedOpenAdd,
   onConsumedFilter,
 }: CompaniesPageProps) {
+  const initialSaved = useRef(loadSavedFilters()).current;
   const [items, setItems] = useState<Company[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialSaved.page ?? 1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
-  const [q, setQ] = useState('');
-  const [cls, setCls] = useState('active');
-  const [status, setStatus] = useState(initialFilter?.status ?? '');
-  const [hiringStage, setHiringStage] = useState(initialFilter?.hiringStage ?? '');
-  const [accessType, setAccessType] = useState('');
-  const [hiringSignal, setHiringSignal] = useState('');
-  const [district, setDistrict] = useState('');
-  const [hasDev, setHasDev] = useState('');
-  const [hasPhone, setHasPhone] = useState('');
-  const [hasEmail, setHasEmail] = useState('');
-  const [phoneType, setPhoneType] = useState<'' | PhoneType>('');
-  const [lastContact, setLastContact] = useState('');
+  // Filters (persisted in sessionStorage so returning from a company keeps context)
+  const [q, setQ] = useState(initialSaved.q ?? '');
+  const [cls, setCls] = useState(initialSaved.cls ?? 'active');
+  const [status, setStatus] = useState(initialFilter?.status ?? initialSaved.status ?? '');
+  const [hiringStage, setHiringStage] = useState(initialFilter?.hiringStage ?? initialSaved.hiringStage ?? '');
+  const [accessType, setAccessType] = useState(initialSaved.accessType ?? '');
+  const [hiringSignal, setHiringSignal] = useState(initialSaved.hiringSignal ?? '');
+  const [district, setDistrict] = useState(initialSaved.district ?? '');
+  const [hasDev, setHasDev] = useState(initialSaved.hasDev ?? '');
+  const [hasPhone, setHasPhone] = useState(initialSaved.hasPhone ?? '');
+  const [hasEmail, setHasEmail] = useState(initialSaved.hasEmail ?? '');
+  const [phoneType, setPhoneType] = useState<'' | PhoneType>(initialSaved.phoneType ?? '');
+  const [lastContact, setLastContact] = useState(initialSaved.lastContact ?? '');
+  const [sort, setSort] = useState(initialSaved.sort ?? 'default');
   const [showFilters, setShowFilters] = useState(Boolean(initialFilter?.status || initialFilter?.hiringStage));
 
   // Geolocation (Nearest to me)
@@ -147,6 +179,18 @@ export function CompaniesPage({
     saveDraft('new_company', addForm);
   }, [addForm]);
 
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        FILTERS_STORAGE_KEY,
+        JSON.stringify({
+          q, cls, status, hiringStage, accessType, hiringSignal,
+          district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page,
+        })
+      );
+    } catch { /* ignore */ }
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page]);
+
   const fetchList = async (targetPage = page) => {
     setLoading(true);
     setError(null);
@@ -155,6 +199,7 @@ export function CompaniesPage({
       sp.set('page', String(targetPage));
       sp.set('limit', '25');
       sp.set('class', cls);
+      if (sort && sort !== 'default') sp.set('sort', sort);
       if (q.trim()) sp.set('q', q.trim());
       if (status) sp.set('status', status);
       if (hiringStage) sp.set('hiring_stage', hiringStage);
@@ -185,13 +230,16 @@ export function CompaniesPage({
   };
 
   // Debounced instant search & filter refresh
+  const firstMountRef = useRef(true);
   useEffect(() => {
+    const targetPage = firstMountRef.current ? page : 1;
+    firstMountRef.current = false;
     const t = setTimeout(() => {
-      fetchList(1);
+      fetchList(targetPage);
     }, 180);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, geo]);
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, geo]);
 
   const handleNearestMe = () => {
     if (geo) {
@@ -482,6 +530,20 @@ export function CompaniesPage({
             {PHONE_TYPE_LABELS[pt].ar}
           </button>
         ))}
+
+        <span className="h-5 w-px bg-stone-200 dark:bg-stone-800 mx-1 shrink-0" />
+
+        <select
+          aria-label="ترتيب الشركات"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+          className="h-9 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs font-medium shrink-0"
+        >
+          <option value="default">الترتيب: الافتراضي</option>
+          <option value="has_careers">لديها رابط وظائف ومطورون</option>
+          <option value="never_contacted">لم يتم التواصل معها</option>
+          <option value="recent_contact">الأحدث تواصلاً</option>
+        </select>
       </div>
 
       {geoError && (
@@ -642,8 +704,9 @@ export function CompaniesPage({
               <button
                 type="button"
                 onClick={() => {
-                  setStatus(''); setDistrict(''); setHasDev(''); setHasPhone('');
-                  setHasEmail(''); setPhoneType(''); setLastContact('');
+                  setStatus(''); setHiringStage(''); setAccessType(''); setHiringSignal('');
+                  setDistrict(''); setHasDev(''); setHasPhone('');
+                  setHasEmail(''); setPhoneType(''); setLastContact(''); setSort('default');
                 }}
                 className="text-xs text-red-600 dark:text-red-400 hover:underline px-2 py-1"
               >
@@ -700,6 +763,21 @@ export function CompaniesPage({
                     <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
                       {PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}
                     </span>
+                    {comp.hiring_stage && comp.hiring_stage !== 'none' && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-medium">
+                        {HIRING_STAGE_LABELS[comp.hiring_stage]}
+                      </span>
+                    )}
+                    {comp.careers_url && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-medium">
+                        رابط وظائف ✓
+                      </span>
+                    )}
+                    {comp.has_developers === 'yes' && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
+                        مطورون
+                      </span>
+                    )}
                     {comp.distance_km !== null && comp.distance_km !== undefined && (
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
                         {comp.distance_km} كم
@@ -721,6 +799,7 @@ export function CompaniesPage({
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
                     {(comp.district || comp.address) && <span>{comp.district || comp.address}</span>}
+                    {comp.hub_building && <span>· {comp.hub_building.split('(')[0].trim()}</span>}
                     {comp.category && <span>· {comp.category}</span>}
                     {comp.primary_phone && (
                       <span className="inline-flex items-center gap-1" dir="ltr">
@@ -736,10 +815,35 @@ export function CompaniesPage({
                       </span>
                     )}
                   </div>
+
+                  {comp.detected_tech_stack && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {comp.detected_tech_stack.split(',').slice(0, 3).map((tech) => (
+                        <span
+                          key={tech.trim()}
+                          dir="ltr"
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300"
+                        >
+                          {tech.trim()}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </button>
 
                 {/* Quick 1-tap actions */}
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {comp.primary_phone && comp.primary_phone_type === 'mobile' && (
+                    <a
+                      href={`https://wa.me/${comp.primary_phone.replace(/\D/g, '')}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="واتساب"
+                      className="touch-target w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center hover:bg-emerald-100"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                    </a>
+                  )}
                   {comp.primary_phone && (
                     <a
                       href={`tel:${comp.primary_phone}`}
@@ -747,6 +851,17 @@ export function CompaniesPage({
                       className="touch-target w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center hover:bg-sky-100"
                     >
                       <Phone className="w-4 h-4" />
+                    </a>
+                  )}
+                  {comp.careers_url && (
+                    <a
+                      href={comp.careers_url.startsWith('http') ? comp.careers_url : `https://${comp.careers_url}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="صفحة الوظائف"
+                      className="hidden sm:flex touch-target w-11 h-11 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 items-center justify-center hover:bg-purple-100"
+                    >
+                      <ExternalLink className="w-4 h-4" />
                     </a>
                   )}
                   {comp.lat !== null && comp.lng !== null && (

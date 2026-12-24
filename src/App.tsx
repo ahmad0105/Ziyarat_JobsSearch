@@ -91,6 +91,7 @@ function buildHash(tab: NavTab, companyId: string | null): string {
 export default function App() {
   const initialRoute = parseRouteFromUrl();
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
+  const [returnTab, setReturnTab] = useState<NavTab>(initialRoute.tab);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialRoute.companyId);
   const [openAddOnCompanies, setOpenAddOnCompanies] = useState(Boolean(initialRoute.quickAddText));
   const [quickAddText, setQuickAddText] = useState<string | null>(initialRoute.quickAddText);
@@ -159,12 +160,18 @@ export default function App() {
   };
 
   const handleOpenCompany = (id: string) => {
+    setReturnTab(activeTab);
     setSelectedCompanyId(id);
     setActiveTab('companies');
     const nextHash = buildHash('companies', id);
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
+  };
+
+  const handleBackFromCompany = () => {
+    const dest = returnTab || 'companies';
+    handleNavigate(dest);
   };
 
   return (
@@ -185,7 +192,7 @@ export default function App() {
       {selectedCompanyId ? (
         <CompanyDetailPage
           companyId={selectedCompanyId}
-          onBack={() => handleNavigate('companies')}
+          onBack={handleBackFromCompany}
         />
       ) : activeTab === 'today' ? (
         <TodayPage

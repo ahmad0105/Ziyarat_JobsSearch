@@ -153,6 +153,7 @@ companiesRouter.get('/', async (c) => {
   const hasEmail = c.req.query('has_email') ?? '';
   const phoneType = c.req.query('phone_type')?.trim() ?? '';
   const lastContact = c.req.query('last_contact')?.trim() ?? '';
+  const sort = c.req.query('sort')?.trim() ?? 'default';
   const latParam = c.req.query('lat');
   const lngParam = c.req.query('lng');
   const maxKmParam = c.req.query('max_km');
@@ -294,14 +295,20 @@ companiesRouter.get('/', async (c) => {
       .first<{ cnt: number }>();
     total = countRow?.cnt ?? 0;
 
+    const orderSql =
+      sort === 'never_contacted'
+        ? `CASE WHEN c.last_contact_at IS NULL THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+        : sort === 'has_careers'
+          ? `CASE WHEN c.careers_url IS NOT NULL AND TRIM(c.careers_url) != '' THEN 0 ELSE 1 END, CASE WHEN c.has_developers = 'yes' THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+          : sort === 'recent_contact'
+            ? `CASE WHEN c.last_contact_at IS NOT NULL THEN 0 ELSE 1 END, c.last_contact_at DESC, c.updated_at DESC`
+            : `CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END, c.updated_at DESC`;
+
     const offset = (page - 1) * limit;
     const res = await db
       .prepare(
         `SELECT c.* FROM companies c ${whereSql}
-         ORDER BY
-           CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END,
-           CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END,
-           c.updated_at DESC
+         ORDER BY ${orderSql}
          LIMIT ? OFFSET ?`
       )
       .bind(...params, limit, offset)
