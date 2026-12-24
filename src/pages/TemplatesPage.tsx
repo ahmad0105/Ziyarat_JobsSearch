@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useToast } from '../components/ToastConfirm';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { renderTemplate } from '../../shared/utils';
 import type { MessageTemplate, TemplateStage } from '../../shared/types';
@@ -24,6 +25,7 @@ const STAGE_LABELS: Record<TemplateStage, string> = {
 };
 
 export function TemplatesPage() {
+  const { confirm, toastSuccess } = useToast();
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Partial<MessageTemplate> | null>(null);
@@ -79,8 +81,9 @@ export function TemplatesPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('حذف هذا القالب؟')) return;
+    if (!(await confirm({ title: 'حذف القالب', message: 'هل تريد حذف هذا القالب؟', confirmText: 'حذف', danger: true }))) return;
     await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
+    toastSuccess('تم حذف القالب');
     await load();
   };
 

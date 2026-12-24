@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Bot, Copy, ExternalLink, Eye, FileText, RefreshCw, Share2, ShieldOff, Star, Trash2, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useToast } from '../components/ToastConfirm';
 import type { CvVersion, CvViewRecord } from '../../shared/types';
 import { formatRiyadhDateTime } from '../../shared/utils';
 
 export function CvPage() {
+  const { confirm, toastSuccess } = useToast();
   const [cvs, setCvs] = useState<CvVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [label, setLabel] = useState('');
@@ -89,8 +91,9 @@ export function CvPage() {
   };
 
   const deleteCv = async (id: string) => {
-    if (!confirm('حذف هذه النسخة من السيرة الذاتية؟')) return;
+    if (!(await confirm({ title: 'حذف السيرة الذاتية', message: 'حذف هذه النسخة من السيرة الذاتية؟ سيتم تعطيل رابطها نهائياً.', confirmText: 'حذف', danger: true }))) return;
     await apiFetch(`/api/cvs/${id}`, { method: 'DELETE' });
+    toastSuccess('تم حذف النسخة');
     await load();
   };
 

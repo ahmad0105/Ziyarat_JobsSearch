@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, GitMerge, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useToast } from './ToastConfirm';
 
 interface DedupModalProps {
   onClose: () => void;
@@ -71,6 +72,7 @@ function mapReasonLabel(reason: string | undefined): string {
 }
 
 export function DedupModal({ onClose, onMerged }: DedupModalProps) {
+  const { confirm } = useToast();
   const [pairs, setPairs] = useState<NormalizedPair[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -130,9 +132,12 @@ export function DedupModal({ onClose, onMerged }: DedupModalProps) {
     const mergeCompany = keepId === pair.a.id ? pair.b : pair.a;
 
     if (
-      !window.confirm(
-        `تأكيد دمج «${mergeCompany.name_display}» داخل «${keepCompany.name_display}»؟ سيتم نقل جهات الاتصال والسجل ولا يمكن التراجع.`
-      )
+      !(await confirm({
+        title: 'تأكيد دمج شركتين',
+        message: `دمج «${mergeCompany.name_display}» داخل «${keepCompany.name_display}»؟ سيتم نقل جهات الاتصال والسجل ولا يمكن التراجع.`,
+        confirmText: 'دمج الآن',
+        danger: true,
+      }))
     ) {
       return;
     }

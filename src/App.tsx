@@ -150,6 +150,24 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable) return;
+        const searchInput = document.querySelector<HTMLInputElement>('input[type="search"]');
+        if (searchInput) {
+          e.preventDefault();
+          searchInput.focus();
+          searchInput.select();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleNavigate = (tab: NavTab) => {
     setSelectedCompanyId(null);
     setActiveTab(tab);
@@ -210,6 +228,7 @@ export default function App() {
             setAutoStartTour(true);
             handleNavigate('map');
           }}
+          onNavigateTab={(tab) => handleNavigate(tab)}
         />
       ) : activeTab === 'companies' ? (
         <CompaniesPage

@@ -30,6 +30,7 @@ import {
 } from '../lib/api';
 import { downloadIcsEvent } from '../lib/ics';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useToast } from '../components/ToastConfirm';
 import type {
   AccessType,
   CallOutcome,
@@ -114,6 +115,7 @@ function pickTemplateForStatus(
 }
 
 export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps) {
+  const { confirm, toastError } = useToast();
   const [data, setData] = useState<DetailData | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
@@ -304,13 +306,13 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         if (msg) showToast(msg);
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل التحديث');
+      toastError(err instanceof Error ? err.message : 'فشل التحديث');
     }
   };
 
   const handleSaveMyLocation = () => {
     if (!navigator.geolocation) {
-      alert('المتصفح لا يدعم تحديد الموقع');
+      toastError('المتصفح لا يدعم تحديد الموقع');
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -325,7 +327,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           'تم حفظ موقعك الحالي كموقع الشركة ✓'
         );
       },
-      () => alert('تعذر الحصول على الموقع الحالي')
+      () => toastError('تعذر الحصول على الموقع الحالي')
     );
   };
 
@@ -345,18 +347,18 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         showToast('تمت إضافة جهة الاتصال ✓');
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل إضافة جهة الاتصال');
+      toastError(err instanceof Error ? err.message : 'فشل إضافة جهة الاتصال');
     }
   };
 
   const handleDeleteContact = async (contactId: string) => {
-    if (!confirm('حذف جهة الاتصال هذه؟')) return;
+    if (!(await confirm({ title: 'حذف جهة الاتصال', message: 'حذف جهة الاتصال هذه؟', confirmText: 'حذف', danger: true }))) return;
     try {
       await apiFetch(`/api/companies/${companyId}/contacts/${contactId}`, { method: 'DELETE' });
       await loadAll();
       showToast('تم حذف جهة الاتصال ✓');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل حذف جهة الاتصال');
+      toastError(err instanceof Error ? err.message : 'فشل حذف جهة الاتصال');
     }
   };
 
@@ -395,7 +397,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         showToast('تم تسجيل المكالمة ✓');
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل تسجيل المكالمة');
+      toastError(err instanceof Error ? err.message : 'فشل تسجيل المكالمة');
     }
   };
 
@@ -404,7 +406,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       const dataUrl = await compressPhotoUnder200KB(file);
       setVisitForm((prev) => ({ ...prev, photo_data: dataUrl }));
     } catch {
-      alert('تعذر ضغط الصورة');
+      toastError('تعذر ضغط الصورة');
     }
   };
 
@@ -434,7 +436,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         showToast('تم تسجيل الزيارة ✓');
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل تسجيل الزيارة');
+      toastError(err instanceof Error ? err.message : 'فشل تسجيل الزيارة');
     }
   };
 
@@ -442,18 +444,23 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     if (!data) return;
     if (
       data.company.do_not_contact === 1 &&
-      !window.confirm('هذه الشركة مُعلّمة بـ «عدم التواصل». هل تريد بالتأكيد تجاوز المنع وإرسال الرسالة؟')
+      !(await confirm({
+        title: 'تحذير: عدم التواصل',
+        message: 'هذه الشركة مُعلّمة بـ «عدم التواصل». هل تريد بالتأكيد تجاوز المنع وإرسال الرسالة؟',
+        confirmText: 'تجاوز وإرسال',
+        danger: true,
+      }))
     ) {
       return;
     }
     // Block sending if any variable placeholder remains empty
     if (outMissing.length > 0 || /\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/.test(outBody)) {
-      alert('لا يمكن الإرسال: توجد متغيرات فارغة في الرسالة (تأكد من اسمك، اسم الشخص، النشاط، ورابط السيرة الذاتية).');
+      toastError('لا يمكن الإرسال: توجد متغيرات فارغة في الرسالة (تأكد من اسمك، اسم الشخص، النشاط، ورابط السيرة الذاتية).');
       return;
     }
     const ct = data.contacts.find((x) => x.id === outContactId);
     if (!ct) {
-      alert('يرجى اختيار رقم هاتف أو بريد إلكتروني أولاً');
+      toastError('يرجى اختيار رقم هاتف أو بريد إلكتروني أولاً');
       return;
     }
 
@@ -488,7 +495,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         showToast('تم تسجيل الرسالة وفتح تطبيق المراسلة ✓');
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'فشل تسجيل الرسالة');
+      toastError(err instanceof Error ? err.message : 'فشل تسجيل الرسالة');
     }
   };
 
@@ -1662,7 +1669,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!confirm('حذف هذه المقابلة؟')) return;
+                            if (!(await confirm({ title: 'حذف المقابلة', message: 'هل تريد حذف هذه المقابلة؟', confirmText: 'حذف', danger: true }))) return;
                             try {
                               await apiFetch(`/api/interviews/${iv.id}`, { method: 'DELETE' });
                               showToast('تم حذف المقابلة ✓');

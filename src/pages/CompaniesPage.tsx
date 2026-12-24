@@ -21,6 +21,7 @@ import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, 
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
 import { CallSprintModal } from '../components/CallSprintModal';
+import { useToast } from '../components/ToastConfirm';
 import type { Company, PhoneType } from '../../shared/types';
 import {
   ACCESS_TYPE_LABELS,
@@ -86,6 +87,7 @@ export function CompaniesPage({
   onConsumedOpenAdd,
   onConsumedFilter,
 }: CompaniesPageProps) {
+  const { confirm } = useToast();
   const initialSaved = useRef(loadSavedFilters()).current;
   const [items, setItems] = useState<Company[]>([]);
   const [total, setTotal] = useState(0);
@@ -422,7 +424,17 @@ export function CompaniesPage({
   };
 
   const handleUndoLastImport = async () => {
-    if (!lastBatchId || !confirm('حذف الشركات الجديدة التي أُضيفت في آخر استيراد (دون المساس بما عدّلته)؟')) return;
+    if (
+      !lastBatchId ||
+      !(await confirm({
+        title: 'التراجع عن آخر استيراد',
+        message: 'حذف الشركات الجديدة التي أُضيفت في آخر استيراد (دون المساس بما عدّلته)؟',
+        confirmText: 'حذف الدفعة',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     const res = await apiFetch<{ deleted: number }>(`/api/companies/import-batch/${encodeURIComponent(lastBatchId)}`, {
       method: 'DELETE',
     });
@@ -430,6 +442,19 @@ export function CompaniesPage({
     showToast(`تم التراجع وحذف ${res.deleted} شركة جديدة`);
     fetchList(1);
   };
+
+  useEffect(() => {
+    if (!showAdd && !showImport && !showDedup && !showCallSprint) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showCallSprint) setShowCallSprint(false);
+      else if (showDedup) setShowDedup(false);
+      else if (showImport) setShowImport(false);
+      else if (showAdd) setShowAdd(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showAdd, showImport, showDedup, showCallSprint]);
 
   const activeFilterCount = [status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
   const previewPhoneNorm = addForm.phone ? normalizeSaudiPhone(addForm.phone) : null;

@@ -100,13 +100,21 @@ interface TodayPageProps {
   onOpenCompany: (id: string) => void;
   onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string }) => void;
   onStartTour?: () => void;
+  onNavigateTab?: (tab: 'settings' | 'cv' | 'templates' | 'companies') => void;
 }
 
-export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour }: TodayPageProps) {
+interface ReadinessState {
+  profileReady: boolean;
+  cvReady: boolean;
+  templatesReady: boolean;
+}
+
+export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigateTab }: TodayPageProps) {
   const [data, setData] = useState<TodayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<ReadinessState | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -123,6 +131,18 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour }: TodayPa
 
   useEffect(() => {
     load();
+    Promise.all([
+      apiFetch<{ profile?: { name?: string; phone?: string } }>('/api/settings').catch(() => null),
+      apiFetch<{ cvs?: { is_default?: number; is_revoked?: number }[] }>('/api/cvs').catch(() => null),
+      apiFetch<{ templates?: unknown[] }>('/api/templates').catch(() => null),
+    ]).then(([s, c, t]) => {
+      if (!s && !c && !t) return;
+      setReadiness({
+        profileReady: Boolean(s?.profile?.name?.trim() && s?.profile?.phone?.trim()),
+        cvReady: Boolean(c?.cvs?.some((x) => x.is_revoked !== 1)),
+        templatesReady: Boolean((t?.templates?.length ?? 0) > 0),
+      });
+    });
   }, []);
 
   const handleSnooze = async (companyId: string, opts: { days?: number; clear?: boolean }) => {
@@ -178,6 +198,58 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour }: TodayPa
           {error}
         </div>
       )}
+
+      {/* Launch Readiness Checklist (auto-hides once all items are done) */}
+      {!loading && readiness && (() => {
+        const companiesReady = (st.active_total ?? 0) > 0;
+        const checklist = [
+          { id: 'profile', label: 'إكمال اسمك ورقم جوالك في الإعدادات', done: readiness.profileReady, tab: 'settings' as const },
+          { id: 'cv', label: 'رفع نسخة سيرة ذاتية (PDF) جاهزة للإرسال', done: readiness.cvReady, tab: 'cv' as const },
+          { id: 'templates', label: 'وجود قالب رسالة واحد على الأقل', done: readiness.templatesReady, tab: 'templates' as const },
+          { id: 'companies', label: 'إضافة أو استيراد شركات جدة (CSV)', done: companiesReady, tab: 'companies' as const },
+        ];
+        const doneCount = checklist.filter((i) => i.done).length;
+        if (doneCount === checklist.length) return null;
+        return (
+          <section className="rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-teal-900 dark:text-teal-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                <span>جاهزية الإطلاق</span>
+              </h3>
+              <span className="text-xs font-bold text-teal-800 dark:text-teal-300" dir="ltr">
+                {doneCount}/{checklist.length}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {checklist.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={item.done}
+                  onClick={() => onNavigateTab?.(item.tab)}
+                  className={`p-2.5 rounded-xl border text-right text-xs flex items-center gap-2 transition-colors ${
+                    item.done
+                      ? 'bg-white/60 dark:bg-stone-900/40 border-teal-200/60 dark:border-teal-900/50 text-stone-400 line-through cursor-default'
+                      : 'bg-white dark:bg-stone-900 border-teal-200 dark:border-teal-800 text-stone-800 dark:text-stone-100 hover:border-teal-500'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full shrink-0 flex items-center justify-center border ${
+                      item.done
+                        ? 'bg-teal-600 border-teal-600 text-white'
+                        : 'border-stone-300 dark:border-stone-600'
+                    }`}
+                  >
+                    {item.done && <Check className="w-2.5 h-2.5" />}
+                  </span>
+                  <span className="flex-1">{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Daily Targets Progress Strip */}
       <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 space-y-3">

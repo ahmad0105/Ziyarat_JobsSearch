@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Copy, Download, Save, Target, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useToast } from '../components/ToastConfirm';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type { DailyTargets, FilterKeywordsConfig, UserProfile } from '../../shared/types';
 
@@ -11,7 +12,17 @@ interface SettingsResponse {
   api_usage: { day: string; sku: string; count: number }[];
 }
 
+const LAST_BACKUP_KEY = 'ziyarat_last_backup_at';
+
 export function SettingsPage() {
+  const { confirm, toastSuccess, toastError } = useToast();
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_BACKUP_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [profile, setProfile] = useState<UserProfile>({
     name: '',
     phone: '',
@@ -83,20 +94,45 @@ export function SettingsPage() {
   };
 
   const handleExport = async (includePhotos = true) => {
-    const data = await apiFetch(`/api/backup/export${includePhotos ? '' : '?include_photos=0'}`);
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ziyarat-backup${includePhotos ? '' : '-lite'}-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const data = await apiFetch(`/api/backup/export${includePhotos ? '' : '?include_photos=0'}`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ziyarat-backup${includePhotos ? '' : '-lite'}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      const nowIso = new Date().toISOString();
+      try {
+        localStorage.setItem(LAST_BACKUP_KEY, nowIso);
+      } catch {
+        // ignore storage errors
+      }
+      setLastBackupAt(nowIso);
+      toastSuccess(includePhotos ? 'تم تنزيل النسخة الاحتياطية الكاملة ✓' : 'تم تنزيل النسخة الاحتياطية الخفيفة ✓');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'فشل تصدير النسخة الاحتياطية');
+    }
   };
+
+  const backupDaysAgo = lastBackupAt
+    ? Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / (1000 * 60 * 60 * 24))
+    : null;
+  const backupNeedsReminder = backupDaysAgo === null || backupDaysAgo >= 7;
 
   const bookmarkletCode = `javascript:(()=>{const t=[document.title,window.getSelection().toString(),location.href].filter(Boolean).join('\\n');window.open('${window.location.origin}/?quickAdd='+encodeURIComponent(t),'_blank');})();`;
 
   const handleImportBackup = async (file: File) => {
-    if (!confirm('استعادة النسخة الاحتياطية؟ سيتم دمج/تحديث السجلات من الملف.')) return;
+    if (
+      !(await confirm({
+        title: 'استعادة نسخة احتياطية',
+        message: 'استعادة النسخة الاحتياطية؟ سيتم دمج/تحديث السجلات من الملف.',
+        confirmText: 'استعادة',
+      }))
+    ) {
+      return;
+    }
     try {
       const json = JSON.parse(await file.text());
       const res = await apiFetch<{ restored: Record<string, number> }>('/api/backup/import', {
@@ -104,8 +140,11 @@ export function SettingsPage() {
         body: JSON.stringify(json),
       });
       setMsg(`تمت الاستعادة بنجاح: ${res.restored.companies} شركة، ${res.restored.contacts} جهة اتصال.`);
+      toastSuccess(`تمت الاستعادة: ${res.restored.companies} شركة`);
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'فشل استيراد النسخة الاحتياطية');
+      const errText = err instanceof Error ? err.message : 'فشل استيراد النسخة الاحتياطية';
+      setMsg(errText);
+      toastError(errText);
     }
   };
 
@@ -315,7 +354,29 @@ export function SettingsPage() {
 
       {/* Backup Export / Import */}
       <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
-        <h3 className="font-bold text-sm">النسخ الاحتياطي الكامل (Export / Import)</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-sm">النسخ الاحتياطي الكامل (Export / Import)</h3>
+          <span
+            className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium ${
+              backupNeedsReminder
+                ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+            }`}
+          >
+            {backupDaysAgo === null
+              ? 'لم يتم تنزيل نسخة احتياطية بعد'
+              : backupDaysAgo === 0
+              ? 'آخر نسخة: اليوم ✓'
+              : backupDaysAgo === 1
+              ? 'آخر نسخة: أمس'
+              : `آخر نسخة: منذ ${backupDaysAgo} أيام`}
+          </span>
+        </div>
+        {backupNeedsReminder && (
+          <p className="text-xs px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300">
+            تذكير أسبوعي: يُنصح بتنزيل نسخة احتياطية خفيفة (JSON) مرة كل أسبوع لحماية سجل الزيارات والمقابلات.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
