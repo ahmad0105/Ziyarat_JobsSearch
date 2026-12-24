@@ -812,9 +812,9 @@ export function CompaniesPage({
         ) : (
           <div className="flex gap-3 overflow-x-auto pb-3 snap-x">
             {[
-              { key: 'visit_scheduled', label: 'موعد زيارة', tone: 'border-amber-400', filter: (c: Company) => c.pipeline_status === 'visit_scheduled' && (!c.hiring_stage || c.hiring_stage === 'none') },
-              { key: 'visited', label: 'تمت الزيارة', tone: 'border-teal-500', filter: (c: Company) => c.pipeline_status === 'visited' && (!c.hiring_stage || c.hiring_stage === 'none') },
-              { key: 'follow_up', label: 'متابعة', tone: 'border-emerald-500', filter: (c: Company) => c.pipeline_status === 'follow_up' && (!c.hiring_stage || c.hiring_stage === 'none') },
+              { key: 'visit_scheduled', label: 'موعد زيارة', tone: 'border-amber-400', filter: (c: Company) => c.pipeline_status === 'visit_scheduled' && !['interview', 'tech_test', 'offer'].includes(c.hiring_stage ?? '') },
+              { key: 'visited', label: 'تمت الزيارة', tone: 'border-teal-500', filter: (c: Company) => c.pipeline_status === 'visited' && !['interview', 'tech_test', 'offer'].includes(c.hiring_stage ?? '') },
+              { key: 'follow_up', label: 'متابعة', tone: 'border-emerald-500', filter: (c: Company) => c.pipeline_status === 'follow_up' && !['interview', 'tech_test', 'offer'].includes(c.hiring_stage ?? '') },
               { key: 'interview', label: 'مقابلة', tone: 'border-purple-500', filter: (c: Company) => c.hiring_stage === 'interview' },
               { key: 'tech_test', label: 'اختبار تقني', tone: 'border-indigo-500', filter: (c: Company) => c.hiring_stage === 'tech_test' },
               { key: 'offer', label: 'عرض وظيفي', tone: 'border-amber-500', filter: (c: Company) => c.hiring_stage === 'offer' },

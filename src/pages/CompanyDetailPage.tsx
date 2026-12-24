@@ -1192,7 +1192,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                     </div>
                   ),
                 })),
-              ].sort((a, b) => (a.ts < b.ts ? 1 : -1));
+              ].sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
 
               return (
                 <>

@@ -158,7 +158,7 @@ export function CallSprintModal({ companies, onClose, onLogged, onOpenCompany }:
                     >
                       فئة {cur.company_class}
                     </span>
-                    {cur.primary_phone_type && (
+                    {cur.primary_phone_type && PHONE_TYPE_LABELS[cur.primary_phone_type] && (
                       <span className={`text-[10px] px-1.5 py-0.5 rounded ${PHONE_TYPE_LABELS[cur.primary_phone_type].badge}`}>
                         {PHONE_TYPE_LABELS[cur.primary_phone_type].ar}
                       </span>
