@@ -1097,52 +1097,113 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             </div>
           </section>
 
-          {/* Activity Timeline */}
+          {/* Unified Chronological Story Timeline (Calls + Visits + Messages + Interviews + CV Views) */}
           <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
-            <h3 className="font-bold text-sm">السجل ({calls.length} مكالمة · {visits.length} زيارة · {messages.length} رسالة)</h3>
-            {calls.length === 0 && visits.length === 0 && messages.length === 0 ? (
-              <p className="text-xs text-stone-500 text-center py-3">لا يوجد سجل تواصل مع هذه الشركة بعد.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {visits.map((v) => (
-                  <div key={v.id} className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-emerald-800 dark:text-emerald-300">
-                        زيارة: {VISIT_OUTCOME_LABELS[v.outcome] ?? v.outcome} {v.cv_handed ? '· تم تسليم السيرة' : ''}
+            {(() => {
+              const interviewsList = data.interviews ?? [];
+              const humanCvViews = (data.cv_views ?? []).filter((v) => v.is_bot === 0);
+              type EventItem = {
+                key: string;
+                ts: string;
+                node: React.ReactNode;
+              };
+              const events: EventItem[] = [
+                ...visits.map((v) => ({
+                  key: `v-${v.id}`,
+                  ts: v.visited_at,
+                  node: (
+                    <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                          📍 زيارة: {VISIT_OUTCOME_LABELS[v.outcome] ?? v.outcome} {v.cv_handed ? '· تم تسليم السيرة' : ''}
+                        </span>
+                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(v.visited_at)}</span>
+                      </div>
+                      {v.met_person && <div className="text-xs">قابلت: {v.met_person} {v.met_role ? `(${v.met_role})` : ''}</div>}
+                      {v.tech_stack && <div className="text-xs text-stone-600 dark:text-stone-300">التقنيات: {v.tech_stack}</div>}
+                      {v.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{v.notes}</p>}
+                      {v.photo_data && (
+                        <img src={v.photo_data} alt="صورة الزيارة" className="mt-2 rounded-lg max-h-40 object-cover border border-stone-200 dark:border-stone-800" />
+                      )}
+                    </div>
+                  ),
+                })),
+                ...calls.map((cl) => ({
+                  key: `c-${cl.id}`,
+                  ts: cl.called_at,
+                  node: (
+                    <div className="p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-sky-800 dark:text-sky-300">
+                          📞 مكالمة: {CALL_OUTCOME_LABELS[cl.outcome] ?? cl.outcome}
+                        </span>
+                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(cl.called_at)}</span>
+                      </div>
+                      {cl.contact_person && <div className="text-xs">المتحدث: {cl.contact_person} {cl.contact_role ? `(${cl.contact_role})` : ''}</div>}
+                      {cl.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{cl.notes}</p>}
+                    </div>
+                  ),
+                })),
+                ...interviewsList.map((iv) => ({
+                  key: `i-${iv.id}`,
+                  ts: iv.scheduled_at || iv.created_at,
+                  node: (
+                    <div className="p-3 rounded-xl bg-purple-50/60 dark:bg-purple-950/30 border border-purple-200/70 dark:border-purple-900 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-purple-800 dark:text-purple-300">
+                          💼 {INTERVIEW_STAGE_LABELS[iv.stage]} · {INTERVIEW_OUTCOME_LABELS[iv.outcome]}
+                        </span>
+                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(iv.scheduled_at || iv.created_at)}</span>
+                      </div>
+                      {iv.interviewers && <div className="text-xs">المحاورون: {iv.interviewers}</div>}
+                      {iv.feedback && <p className="text-xs text-stone-600 dark:text-stone-300">{iv.feedback}</p>}
+                    </div>
+                  ),
+                })),
+                ...humanCvViews.map((cv) => ({
+                  key: `cv-${cv.id}`,
+                  ts: cv.viewed_at,
+                  node: (
+                    <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-800 dark:text-amber-300">
+                        👀 فتحوا رابط السيرة الذاتية{cv.cv_label ? ` (${cv.cv_label})` : ''}
                       </span>
-                      <span className="text-stone-500">{formatRiyadhDateTime(v.visited_at)}</span>
+                      <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(cv.viewed_at)}</span>
                     </div>
-                    {v.met_person && <div className="text-xs">قابلت: {v.met_person} {v.met_role ? `(${v.met_role})` : ''}</div>}
-                    {v.tech_stack && <div className="text-xs text-stone-600 dark:text-stone-300">التقنيات: {v.tech_stack}</div>}
-                    {v.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{v.notes}</p>}
-                    {v.photo_data && (
-                      <img src={v.photo_data} alt="صورة الزيارة" className="mt-2 rounded-lg max-h-40 object-cover border border-stone-200 dark:border-stone-800" />
-                    )}
-                  </div>
-                ))}
-                {calls.map((cl) => (
-                  <div key={cl.id} className="p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-sky-800 dark:text-sky-300">
-                        مكالمة: {CALL_OUTCOME_LABELS[cl.outcome] ?? cl.outcome}
-                      </span>
-                      <span className="text-stone-500">{formatRiyadhDateTime(cl.called_at)}</span>
+                  ),
+                })),
+                ...messages.map((m) => ({
+                  key: `m-${m.id}`,
+                  ts: m.sent_at,
+                  node: (
+                    <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold">💬 {m.channel === 'whatsapp' ? 'واتساب' : 'إيميل'} ← {m.recipient}</span>
+                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(m.sent_at)}</span>
+                      </div>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-3 whitespace-pre-wrap">{m.body}</p>
                     </div>
-                    {cl.contact_person && <div className="text-xs">المتحدث: {cl.contact_person} {cl.contact_role ? `(${cl.contact_role})` : ''}</div>}
-                    {cl.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{cl.notes}</p>}
-                  </div>
-                ))}
-                {messages.map((m) => (
-                  <div key={m.id} className="p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold">{m.channel === 'whatsapp' ? 'واتساب' : 'إيميل'} ← {m.recipient}</span>
-                      <span className="text-stone-500">{formatRiyadhDateTime(m.sent_at)}</span>
+                  ),
+                })),
+              ].sort((a, b) => (a.ts < b.ts ? 1 : -1));
+
+              return (
+                <>
+                  <h3 className="font-bold text-sm">
+                    الخط الزمني الموحد ({calls.length} مكالمة · {visits.length} زيارة · {messages.length} رسالة · {interviewsList.length} مقابلة)
+                  </h3>
+                  {events.length === 0 ? (
+                    <p className="text-xs text-stone-500 text-center py-3">لا يوجد سجل تواصل مع هذه الشركة بعد.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {events.map((ev) => (
+                        <div key={ev.key}>{ev.node}</div>
+                      ))}
                     </div>
-                    <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-3 whitespace-pre-wrap">{m.body}</p>
-                  </div>
-                ))}
-              </div>
-            )}
+                  )}
+                </>
+              );
+            })()}
           </section>
         </div>
       )}

@@ -8,6 +8,7 @@ import {
   MessageCircle,
   Navigation,
   Phone,
+  PhoneCall,
   Plus,
   Search,
   Upload,
@@ -19,6 +20,7 @@ import {
 import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
+import { CallSprintModal } from '../components/CallSprintModal';
 import type { Company, PhoneType } from '../../shared/types';
 import {
   ACCESS_TYPE_LABELS,
@@ -146,9 +148,13 @@ export function CompaniesPage({
     setTimeout(() => setToast(null), 4000);
   };
 
-  // CSV Import Modal
+  // CSV Import Modal, Dedup, Call Sprint & Warm Pipeline View
   const [showImport, setShowImport] = useState(false);
   const [showDedup, setShowDedup] = useState(false);
+  const [showCallSprint, setShowCallSprint] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'pipeline'>('list');
+  const [warmItems, setWarmItems] = useState<Company[]>([]);
+  const [warmLoading, setWarmLoading] = useState(false);
   const [pendingCsvRows, setPendingCsvRows] = useState<Record<string, string>[] | null>(null);
   const [importPreview, setImportPreview] = useState<{ total: number; will_insert: number; will_update: number } | null>(null);
   const [lastBatchId, setLastBatchId] = useState<string | null>(null);
@@ -240,6 +246,29 @@ export function CompaniesPage({
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, geo]);
+
+  useEffect(() => {
+    if (viewMode !== 'pipeline') return;
+    let cancelled = false;
+    setWarmLoading(true);
+    Promise.all([
+      apiFetch<ListResponse>('/api/companies?class=active&status=visit_scheduled&limit=30'),
+      apiFetch<ListResponse>('/api/companies?class=active&status=visited&limit=30'),
+      apiFetch<ListResponse>('/api/companies?class=active&status=follow_up&limit=30'),
+      apiFetch<ListResponse>('/api/companies?class=active&hiring_stage=active_hiring&limit=30'),
+    ])
+      .then((results) => {
+        if (cancelled) return;
+        const map = new Map<string, Company>();
+        for (const r of results) {
+          for (const c of r.items) map.set(c.id, c);
+        }
+        setWarmItems(Array.from(map.values()));
+      })
+      .catch(() => { if (!cancelled) setWarmItems([]); })
+      .finally(() => { if (!cancelled) setWarmLoading(false); });
+    return () => { cancelled = true; };
+  }, [viewMode]);
 
   const handleNearestMe = () => {
     if (geo) {
@@ -424,6 +453,30 @@ export function CompaniesPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${viewMode === 'list' ? 'bg-teal-700 text-white' : 'text-stone-600 dark:text-stone-300'}`}
+            >
+              قائمة
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('pipeline')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${viewMode === 'pipeline' ? 'bg-teal-700 text-white' : 'text-stone-600 dark:text-stone-300'}`}
+            >
+              المسار الدافئ
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCallSprint(true)}
+            className="touch-target px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+          >
+            <PhoneCall className="w-4 h-4" />
+            <span>جلسة اتصالات</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowDedup(true)}
@@ -723,8 +776,60 @@ export function CompaniesPage({
         </div>
       )}
 
-      {/* Companies List */}
-      {loading ? (
+      {/* Warm Pipeline Kanban View OR Companies List */}
+      {viewMode === 'pipeline' ? (
+        warmLoading ? (
+          <div className="h-48 rounded-2xl bg-white dark:bg-stone-900 animate-pulse" />
+        ) : warmItems.length === 0 ? (
+          <div className="p-8 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-center text-sm text-stone-500">
+            لا توجد فرص دافئة بعد (موعد زيارة / تمت الزيارة / متابعة / مقابلة). ابدأ من «جلسة اتصالات»!
+          </div>
+        ) : (
+          <div className="flex gap-3 overflow-x-auto pb-3 snap-x">
+            {[
+              { key: 'visit_scheduled', label: 'موعد زيارة', tone: 'border-amber-400', filter: (c: Company) => c.pipeline_status === 'visit_scheduled' && (!c.hiring_stage || c.hiring_stage === 'none') },
+              { key: 'visited', label: 'تمت الزيارة', tone: 'border-teal-500', filter: (c: Company) => c.pipeline_status === 'visited' && (!c.hiring_stage || c.hiring_stage === 'none') },
+              { key: 'follow_up', label: 'متابعة', tone: 'border-emerald-500', filter: (c: Company) => c.pipeline_status === 'follow_up' && (!c.hiring_stage || c.hiring_stage === 'none') },
+              { key: 'interview', label: 'مقابلة', tone: 'border-purple-500', filter: (c: Company) => c.hiring_stage === 'interview' },
+              { key: 'tech_test', label: 'اختبار تقني', tone: 'border-indigo-500', filter: (c: Company) => c.hiring_stage === 'tech_test' },
+              { key: 'offer', label: 'عرض وظيفي', tone: 'border-amber-500', filter: (c: Company) => c.hiring_stage === 'offer' },
+            ].map((col) => {
+              const colItems = warmItems.filter(col.filter);
+              return (
+                <div
+                  key={col.key}
+                  className={`snap-start shrink-0 w-72 rounded-2xl bg-stone-100/80 dark:bg-stone-900/70 border-t-4 ${col.tone} border border-stone-200 dark:border-stone-800 p-3 space-y-2.5`}
+                >
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span>{col.label}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white dark:bg-stone-800">{colItems.length}</span>
+                  </div>
+                  {colItems.length === 0 ? (
+                    <p className="text-[11px] text-stone-400 text-center py-4">فارغ</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {colItems.map((comp) => (
+                        <button
+                          key={comp.id}
+                          type="button"
+                          onClick={() => onOpenCompany(comp.id)}
+                          className="w-full text-right p-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-teal-500 transition-colors space-y-1"
+                        >
+                          <div className="font-bold text-xs leading-snug">{comp.name_display}</div>
+                          <div className="text-[11px] text-stone-500 truncate">
+                            {comp.district || 'جدة'}
+                            {comp.primary_phone ? ` · ${comp.primary_phone}` : ''}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : loading ? (
         <div className="space-y-2.5">
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
@@ -938,6 +1043,23 @@ export function CompaniesPage({
 
             {addMode === 'paste' ? (
               <div className="space-y-3">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const txt = await navigator.clipboard.readText();
+                        if (txt) setPasteText(txt);
+                      } catch {
+                        showToast('لم يُسمح بقراءة الحافظة — الصق النص يدوياً في المربع');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>لصق من الحافظة</span>
+                  </button>
+                </div>
                 <textarea
                   rows={6}
                   value={pasteText}
@@ -1183,6 +1305,15 @@ export function CompaniesPage({
         <DedupModal
           onClose={() => setShowDedup(false)}
           onMerged={() => fetchList(1)}
+        />
+      )}
+      {/* Call Sprint Mode */}
+      {showCallSprint && (
+        <CallSprintModal
+          companies={items}
+          onClose={() => setShowCallSprint(false)}
+          onLogged={() => fetchList(page)}
+          onOpenCompany={onOpenCompany}
         />
       )}
     </div>
