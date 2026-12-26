@@ -618,6 +618,7 @@ export function CompaniesPage({
           className="h-9 px-2.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs font-medium shrink-0"
         >
           <option value="default">الترتيب: الافتراضي</option>
+          <option value="fit_score">الأعلى ملاءمة (Fit Score)</option>
           <option value="has_careers">لديها رابط وظائف ومطورون</option>
           <option value="never_contacted">لم يتم التواصل معها</option>
           <option value="recent_contact">الأحدث تواصلاً</option>
@@ -898,6 +899,33 @@ export function CompaniesPage({
                         {HIRING_STAGE_LABELS[comp.hiring_stage]}
                       </span>
                     )}
+                    {comp.fit_score !== null && comp.fit_score !== undefined && comp.fit_score > 0 && (
+                      <span
+                        title={comp.score_reason ?? undefined}
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                          comp.fit_score >= 60
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : comp.fit_score >= 35
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                            : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300'
+                        }`}
+                      >
+                        ملاءمة {comp.fit_score}
+                      </span>
+                    )}
+                    {comp.ats_platform && (
+                      <span
+                        dir="ltr"
+                        className="text-[11px] px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-medium"
+                      >
+                        {comp.ats_platform}
+                      </span>
+                    )}
+                    {comp.has_mobile_app === 1 && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-950/70 text-cyan-700 dark:text-cyan-300 font-medium">
+                        تطبيق جوال
+                      </span>
+                    )}
                     {comp.careers_url && (
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-medium">
                         رابط وظائف ✓
@@ -981,6 +1009,18 @@ export function CompaniesPage({
                       className="touch-target w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center hover:bg-sky-100"
                     >
                       <Phone className="w-4 h-4" />
+                    </a>
+                  )}
+                  {comp.linkedin_url && (
+                    <a
+                      href={comp.linkedin_url.startsWith('http') ? comp.linkedin_url : `https://${comp.linkedin_url}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label="LinkedIn"
+                      className="hidden sm:flex touch-target w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 items-center justify-center hover:bg-sky-100 text-xs font-bold"
+                    >
+                      in
                     </a>
                   )}
                   {comp.careers_url && (

@@ -79,6 +79,13 @@ export interface Company {
   detected_tech_stack?: string | null;
   hiring_signal?: HiringSignal;
   hub_building?: string | null;
+  fit_score?: number | null;
+  score_reason?: string | null;
+  ats_platform?: string | null;
+  linkedin_url?: string | null;
+  whatsapp_url?: string | null;
+  has_mobile_app?: number;
+  engineering_proof?: string | null;
   import_batch_id?: string | null;
   do_not_contact: number;
   confidence: number | null;

@@ -752,7 +752,54 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {company.fit_score !== null && company.fit_score !== undefined && company.fit_score > 0 && (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                      company.fit_score >= 60
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        : company.fit_score >= 35
+                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                        : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300'
+                    }`}
+                  >
+                    ملاءمة {company.fit_score}
+                  </span>
+                )}
+                {company.ats_platform && (
+                  <span dir="ltr" className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-medium">
+                    {company.ats_platform}
+                  </span>
+                )}
+                {company.has_mobile_app === 1 && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/70 text-cyan-700 dark:text-cyan-300 font-medium">
+                    تطبيق جوال
+                  </span>
+                )}
+                {company.linkedin_url && (
+                  <a
+                    href={company.linkedin_url.startsWith('http') ? company.linkedin_url : `https://${company.linkedin_url}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="px-2.5 py-1 rounded-lg bg-sky-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <span>LinkedIn</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {company.whatsapp_url && (
+                  <a
+                    href={company.whatsapp_url.startsWith('http') ? company.whatsapp_url : `https://${company.whatsapp_url}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    <span>واتساب الموقع</span>
+                  </a>
+                )}
                 {company.careers_url && (
                   <a
                     href={company.careers_url.startsWith('http') ? company.careers_url : `https://${company.careers_url}`}
@@ -770,6 +817,22 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               </div>
             </summary>
             <div className="px-4 pb-4 space-y-3">
+            {(company.score_reason || company.engineering_proof) && (
+              <div className="p-2.5 rounded-xl bg-white/80 dark:bg-stone-900/70 border border-teal-200/60 dark:border-teal-900/50 text-xs space-y-1 text-stone-600 dark:text-stone-300">
+                {company.score_reason && (
+                  <div>
+                    <span className="font-bold text-teal-800 dark:text-teal-300">سبب التقييم: </span>
+                    <span>{company.score_reason}</span>
+                  </div>
+                )}
+                {company.engineering_proof && (
+                  <div>
+                    <span className="font-bold text-teal-800 dark:text-teal-300">دليل الفريق التقني: </span>
+                    <span>{company.engineering_proof}</span>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
                 <label className="block text-[11px] text-stone-500 mb-1">مرحلة التوظيف</label>

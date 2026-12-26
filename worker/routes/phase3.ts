@@ -1254,6 +1254,11 @@ phase3Router.post('/dedup/merge', async (c) => {
 
   const nextTechStack = mergeCommaUnique(keep.detected_tech_stack, merge.detected_tech_stack);
   const nextReferredBy = mergeCommaUnique(keep.referred_by, merge.referred_by);
+  const nextFitScore =
+    keep.fit_score !== null && keep.fit_score !== undefined && merge.fit_score !== null && merge.fit_score !== undefined
+      ? Math.max(keep.fit_score, merge.fit_score)
+      : (keep.fit_score ?? merge.fit_score ?? null);
+  const nextHasMobileApp = keep.has_mobile_app || merge.has_mobile_app ? 1 : 0;
 
   const nextLat = keep.lat ?? merge.lat;
   const nextLng = keep.lng ?? merge.lng;
@@ -1291,6 +1296,13 @@ phase3Router.post('/dedup/merge', async (c) => {
           detected_tech_stack = ?,
           hiring_signal = ?,
           hub_building = COALESCE(NULLIF(hub_building, ''), ?),
+          fit_score = ?,
+          score_reason = COALESCE(NULLIF(score_reason, ''), ?),
+          ats_platform = COALESCE(NULLIF(ats_platform, ''), ?),
+          linkedin_url = COALESCE(NULLIF(linkedin_url, ''), ?),
+          whatsapp_url = COALESCE(NULLIF(whatsapp_url, ''), ?),
+          has_mobile_app = ?,
+          engineering_proof = COALESCE(NULLIF(engineering_proof, ''), ?),
           category = COALESCE(NULLIF(category, ''), ?),
           specialty = COALESCE(NULLIF(specialty, ''), ?),
           cr_number = COALESCE(NULLIF(cr_number, ''), ?),
@@ -1325,6 +1337,13 @@ phase3Router.post('/dedup/merge', async (c) => {
         nextTechStack,
         nextHiringSignal,
         merge.hub_building ?? null,
+        nextFitScore,
+        merge.score_reason ?? null,
+        merge.ats_platform ?? null,
+        merge.linkedin_url ?? null,
+        merge.whatsapp_url ?? null,
+        nextHasMobileApp,
+        merge.engineering_proof ?? null,
         merge.category,
         merge.specialty,
         merge.cr_number,

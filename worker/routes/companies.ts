@@ -180,6 +180,7 @@ companiesRouter.get('/', async (c) => {
       `(c.name_normalized LIKE ? OR c.district LIKE ? OR c.category LIKE ? OR c.specialty LIKE ? ` +
       `OR c.cr_number LIKE ? OR c.address LIKE ? OR c.domain LIKE ? OR c.website LIKE ? ` +
       `OR c.detected_tech_stack LIKE ? OR c.notes LIKE ? OR c.hub_building LIKE ? OR c.referred_by LIKE ? ` +
+      `OR c.ats_platform LIKE ? OR c.engineering_proof LIKE ? ` +
       `OR EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id ` +
       `AND (cc.value LIKE ? OR cc.value LIKE ? OR cc.owner_name LIKE ? OR cc.owner_role LIKE ?)))`
     );
@@ -187,6 +188,7 @@ companiesRouter.get('/', async (c) => {
       like, rawLike, rawLike, rawLike,
       rawLike, rawLike, rawLike, rawLike,
       rawLike, rawLike, rawLike, rawLike,
+      rawLike, rawLike,
       rawLike, phoneLike, rawLike, rawLike
     );
   }
@@ -296,13 +298,15 @@ companiesRouter.get('/', async (c) => {
     total = countRow?.cnt ?? 0;
 
     const orderSql =
-      sort === 'never_contacted'
-        ? `CASE WHEN c.last_contact_at IS NULL THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
-        : sort === 'has_careers'
-          ? `CASE WHEN c.careers_url IS NOT NULL AND TRIM(c.careers_url) != '' THEN 0 ELSE 1 END, CASE WHEN c.has_developers = 'yes' THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
-          : sort === 'recent_contact'
-            ? `CASE WHEN c.last_contact_at IS NOT NULL THEN 0 ELSE 1 END, c.last_contact_at DESC, c.updated_at DESC`
-            : `CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END, c.updated_at DESC`;
+      sort === 'fit_score'
+        ? `CASE WHEN c.fit_score IS NOT NULL THEN 0 ELSE 1 END, c.fit_score DESC, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+        : sort === 'never_contacted'
+          ? `CASE WHEN c.last_contact_at IS NULL THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+          : sort === 'has_careers'
+            ? `CASE WHEN c.careers_url IS NOT NULL AND TRIM(c.careers_url) != '' THEN 0 ELSE 1 END, CASE WHEN c.has_developers = 'yes' THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+            : sort === 'recent_contact'
+              ? `CASE WHEN c.last_contact_at IS NOT NULL THEN 0 ELSE 1 END, c.last_contact_at DESC, c.updated_at DESC`
+              : `CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END, c.updated_at DESC`;
 
     const offset = (page - 1) * limit;
     const res = await db
@@ -543,6 +547,16 @@ companiesRouter.post('/import-chunk', async (c) => {
     const careersUrl = (r.careers_url || '').trim() || null;
     const detectedStack = (r.detected_tech_stack || '').trim() || null;
     const hubBuilding = (r.hub_building || '').trim() || null;
+    const fitScore =
+      r.fit_score !== undefined && r.fit_score !== '' && !Number.isNaN(Number(r.fit_score))
+        ? Math.round(Number(r.fit_score))
+        : null;
+    const scoreReason = (r.score_reason || '').trim() || null;
+    const atsPlatform = (r.ats_platform || '').trim() || null;
+    const linkedinUrl = (r.linkedin_url || '').trim() || null;
+    const whatsappUrl = (r.whatsapp_url || '').trim() || null;
+    const hasMobileApp = ['1', 'true', 'yes'].includes((r.has_mobile_app || '').trim().toLowerCase()) ? 1 : 0;
+    const engineeringProof = (r.engineering_proof || '').trim() || null;
     const hasDevVal = VALID_HAS_DEV.has((r.has_developers || '').trim()) ? (r.has_developers || '').trim() : 'unknown';
     const hiringSigVal = VALID_HIRING_SIGNALS.has((r.hiring_signal || '').trim()) ? (r.hiring_signal || '').trim() : 'unknown';
     const lat = r.lat !== undefined && r.lat !== '' && !Number.isNaN(Number(r.lat)) ? Number(r.lat) : null;
@@ -594,6 +608,13 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextStack = editedSet.has('detected_tech_stack') ? existing.detected_tech_stack : (detectedStack || existing.detected_tech_stack || null);
       const nextHiringSig = editedSet.has('hiring_signal') ? (existing.hiring_signal || 'unknown') : (hiringSigVal !== 'unknown' ? hiringSigVal : (existing.hiring_signal || 'unknown'));
       const nextHub = editedSet.has('hub_building') ? existing.hub_building : (hubBuilding || existing.hub_building || null);
+      const nextFitScore = editedSet.has('fit_score') ? (existing.fit_score ?? null) : (fitScore ?? existing.fit_score ?? null);
+      const nextScoreReason = editedSet.has('score_reason') ? (existing.score_reason ?? null) : (scoreReason || existing.score_reason || null);
+      const nextAts = editedSet.has('ats_platform') ? (existing.ats_platform ?? null) : (atsPlatform || existing.ats_platform || null);
+      const nextLinkedin = editedSet.has('linkedin_url') ? (existing.linkedin_url ?? null) : (linkedinUrl || existing.linkedin_url || null);
+      const nextWhatsapp = editedSet.has('whatsapp_url') ? (existing.whatsapp_url ?? null) : (whatsappUrl || existing.whatsapp_url || null);
+      const nextMobileApp = editedSet.has('has_mobile_app') ? (existing.has_mobile_app ?? 0) : (hasMobileApp || existing.has_mobile_app ? 1 : 0);
+      const nextEngProof = editedSet.has('engineering_proof') ? (existing.engineering_proof ?? null) : (engineeringProof || existing.engineering_proof || null);
       const nextNorm = normalizeText(`${nextNameAr ?? ''} ${nextNameEn ?? ''} ${nextNameDisplay}`);
 
       stmts.push(
@@ -604,6 +625,8 @@ companiesRouter.post('/import-chunk', async (c) => {
               category = ?, company_class = ?, cr_number = ?, district = ?, address = ?, lat = ?, lng = ?,
               website = ?, domain = ?, has_developers = ?, careers_url = ?,
               detected_tech_stack = ?, hiring_signal = ?, hub_building = ?,
+              fit_score = ?, score_reason = ?, ats_platform = ?, linkedin_url = ?,
+              whatsapp_url = ?, has_mobile_app = ?, engineering_proof = ?,
               confidence = ?, low_confidence = ?,
               filter_reason = COALESCE(?, filter_reason),
               source_type = ?, source_url = ?, fetched_at = ?, updated_at = ?
@@ -614,6 +637,8 @@ companiesRouter.post('/import-chunk', async (c) => {
             nextCategory, nextClass, nextCr, nextDistrict, nextAddress, nextLat, nextLng,
             nextWebsite, nextDomain, nextHasDev, nextCareers,
             nextStack, nextHiringSig, nextHub,
+            nextFitScore, nextScoreReason, nextAts, nextLinkedin,
+            nextWhatsapp, nextMobileApp, nextEngProof,
             confidence ?? existing.confidence, lowConf,
             filterReason, sourceType, sourceUrl, fetchedAt, now, companyId
           )
@@ -628,16 +653,20 @@ companiesRouter.post('/import-chunk', async (c) => {
               id, name_ar, name_en, name_display, name_normalized, category,
               company_class, filter_reason, cr_number, district, address, lat, lng, coords_source,
               website, domain, has_developers, careers_url, detected_tech_stack,
-              hiring_signal, hub_building, import_batch_id,
+              hiring_signal, hub_building,
+              fit_score, score_reason, ats_platform, linkedin_url, whatsapp_url,
+              has_mobile_app, engineering_proof, import_batch_id,
               pipeline_status, confidence, low_confidence,
               source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
           )
           .bind(
             companyId, nameAr, nameEn, name, nameNorm, category,
             cls, filterReason, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
             primaryWebsite, domain, hasDevVal, careersUrl, detectedStack,
-            hiringSigVal, hubBuilding, batchId,
+            hiringSigVal, hubBuilding,
+            fitScore, scoreReason, atsPlatform, linkedinUrl, whatsappUrl,
+            hasMobileApp, engineeringProof, batchId,
             confidence, lowConf,
             sourceType, sourceUrl, sourceId, fetchedAt, now, now
           )
@@ -753,6 +782,8 @@ companiesRouter.patch('/:id', async (c) => {
     'pipeline_status', 'hiring_stage', 'access_type', 'work_hours',
     'careers_url', 'application_url', 'referred_by', 'detected_tech_stack',
     'hiring_signal', 'hub_building',
+    'fit_score', 'score_reason', 'ats_platform', 'linkedin_url',
+    'whatsapp_url', 'has_mobile_app', 'engineering_proof',
     'do_not_contact', 'notes', 'next_follow_up_at', 'last_verified',
   ] as const;
 

@@ -365,10 +365,12 @@ assetsRouter.post('/backup/import', async (c) => {
             lat, lng, coords_source, coords_expires_at, website, domain, has_developers,
             place_id, pipeline_status, hiring_stage, access_type, work_hours, careers_url,
             application_url, referred_by, detected_tech_stack, hiring_signal, hub_building,
+            fit_score, score_reason, ats_platform, linkedin_url, whatsapp_url,
+            has_mobile_app, engineering_proof,
             import_batch_id, do_not_contact, confidence, low_confidence, notes,
             last_contact_at, next_follow_up_at, source_type, source_url, source_id,
             fetched_at, last_verified, edited_fields, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         )
         .bind(
           r.id, r.name_ar, r.name_en, r.name_display, r.name_normalized, r.category, r.specialty,
@@ -377,6 +379,8 @@ assetsRouter.post('/backup/import', async (c) => {
           r.place_id, r.pipeline_status ?? 'new', r.hiring_stage ?? 'none', r.access_type ?? 'unknown',
           r.work_hours ?? null, r.careers_url ?? null, r.application_url ?? null, r.referred_by ?? null,
           r.detected_tech_stack ?? null, r.hiring_signal ?? 'unknown', r.hub_building ?? null,
+          r.fit_score ?? null, r.score_reason ?? null, r.ats_platform ?? null, r.linkedin_url ?? null,
+          r.whatsapp_url ?? null, r.has_mobile_app ?? 0, r.engineering_proof ?? null,
           r.import_batch_id ?? null, r.do_not_contact ?? 0, r.confidence, r.low_confidence ?? 0, r.notes,
           r.last_contact_at, r.next_follow_up_at, r.source_type, r.source_url, r.source_id,
           r.fetched_at, r.last_verified, r.edited_fields ?? '[]', r.created_at, r.updated_at
