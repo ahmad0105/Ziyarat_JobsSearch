@@ -101,8 +101,17 @@ let sharedCache: {
 
 function pickTemplateForStatus(
   templates: MessageTemplate[],
-  status: PipelineStatus
+  status: PipelineStatus,
+  hiringStage?: HiringStage
 ): MessageTemplate | undefined {
+  if (hiringStage === 'interview') {
+    const t = templates.find((x) => x.stage === 'interview_confirm') ?? templates.find((x) => x.stage === 'after_interview');
+    if (t) return t;
+  }
+  if (hiringStage === 'tech_test') {
+    const t = templates.find((x) => x.stage === 'tech_test_submit');
+    if (t) return t;
+  }
   const desiredStage =
     status === 'visited'
       ? 'after_visit'
@@ -238,7 +247,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         shared.cvs.find((x) => x.is_default === 1 && x.is_revoked === 0) ??
         shared.cvs.find((x) => x.is_revoked === 0);
       if (defaultCv) setOutCvId((cur) => cur || defaultCv.id);
-      const suggestedTpl = pickTemplateForStatus(shared.templates, detail.company.pipeline_status);
+      const suggestedTpl = pickTemplateForStatus(shared.templates, detail.company.pipeline_status, detail.company.hiring_stage);
       if (suggestedTpl) setOutTemplateId((cur) => cur || suggestedTpl.id);
       setOutActivity((cur) => cur || detail.company.specialty || detail.company.category || 'تقنية المعلومات');
 

@@ -25,7 +25,14 @@ export type VisitOutcome =
   | 'visit_later'
   | 'worth_researching';
 
-export type TemplateStage = 'first_contact' | 'after_call' | 'after_visit' | 'follow_up';
+export type TemplateStage =
+  | 'first_contact'
+  | 'after_call'
+  | 'after_visit'
+  | 'follow_up'
+  | 'interview_confirm'
+  | 'after_interview'
+  | 'tech_test_submit';
 
 export interface CompanyContact {
   id: string;
@@ -125,6 +132,7 @@ export interface MapPin {
   detected_tech_stack?: string | null;
   has_developers: HasDevelopers;
   hiring_signal: HiringSignal;
+  fit_score?: number | null;
   lat: number;
   lng: number;
   primary_phone: string | null;

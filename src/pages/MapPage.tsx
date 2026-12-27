@@ -158,11 +158,13 @@ function clusterCompanies(companies: MapPinItem[], zoom: number): ClusterBucket[
 
 function pinFillColor(comp: MapPinItem, isInTour: boolean): string {
   if (isInTour) return '#1d4ed8';
-  if (comp.hiring_stage === 'interview' || comp.hiring_stage === 'tech_test' || comp.hiring_stage === 'offer') {
+  if (comp.hiring_stage === 'offer') return '#eab308';
+  if (comp.hiring_stage === 'interview' || comp.hiring_stage === 'tech_test') {
     return '#7c3aed';
   }
   if (comp.pipeline_status === 'visited' || comp.pipeline_status === 'follow_up') return '#0284c7';
   if (comp.pipeline_status === 'visit_scheduled') return '#d97706';
+  if ((comp.fit_score ?? 0) >= 60) return '#16a34a';
   return comp.company_class === 'A' ? '#059669' : '#ea580c';
 }
 
@@ -176,6 +178,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   // Filters
   const [mapQuery, setMapQuery] = useState('');
   const [clsFilter, setClsFilter] = useState<'active' | 'A' | 'B'>('active');
+  const [hotOnly, setHotOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'' | PipelineStatus>('');
   const [districtFilter, setDistrictFilter] = useState('');
   const districtSelectRef = useRef<HTMLSelectElement>(null);
@@ -241,6 +244,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
     return companies.filter((c) => {
       if (clsFilter === 'A' && c.company_class !== 'A') return false;
       if (clsFilter === 'B' && c.company_class !== 'B') return false;
+      if (hotOnly && (c.fit_score ?? 0) < 60) return false;
       if (statusFilter && c.pipeline_status !== statusFilter) return false;
       if (districtFilter && c.district !== districtFilter) return false;
       if (qRaw) {
@@ -257,7 +261,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
       }
       return true;
     });
-  }, [companies, mapQuery, clsFilter, statusFilter, districtFilter]);
+  }, [companies, mapQuery, clsFilter, hotOnly, statusFilter, districtFilter]);
 
   const gapFillerPicks = useMemo(() => {
     if (!radarKm) return [];
@@ -462,15 +466,20 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
         const comp = bucket.items[0];
         const inTour = tourIdSet.has(comp.id);
         const fillColor = pinFillColor(comp, inTour);
+        const isHotOrHiring =
+          (comp.fit_score ?? 0) >= 60 ||
+          comp.hiring_stage === 'interview' ||
+          comp.hiring_stage === 'tech_test' ||
+          comp.hiring_stage === 'offer';
         const marker = new gmaps.Marker({
           position: { lat: bucket.lat, lng: bucket.lng },
           map,
           icon: {
             path: gmaps.SymbolPath.CIRCLE,
-            scale: selected?.id === comp.id || inTour ? 11 : 8.5,
+            scale: selected?.id === comp.id || inTour ? 11.5 : isHotOrHiring ? 10 : 8.5,
             fillColor,
             fillOpacity: 0.95,
-            strokeColor: '#ffffff',
+            strokeColor: comp.hiring_stage === 'offer' ? '#fef08a' : '#ffffff',
             strokeWeight: 2,
           },
           title: comp.name_display,
@@ -714,6 +723,17 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
               {tab.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setHotOnly((v) => !v)}
+            className={`touch-target px-3.5 rounded-xl text-xs font-medium shrink-0 transition-colors ${
+              hotOnly
+                ? 'bg-green-600 text-white'
+                : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            ملاءمة 60+
+          </button>
         </div>
 
         <select
@@ -769,6 +789,17 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
               {r.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setHotOnly((v) => !v)}
+            className={`touch-target px-3.5 rounded-xl text-xs font-medium shrink-0 transition-colors ${
+              hotOnly
+                ? 'bg-green-600 text-white'
+                : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            ملاءمة 60+
+          </button>
         </div>
       </div>
 
@@ -850,12 +881,18 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
             )}
 
             {/* Legend (moved left so it never overlaps fullscreen control) */}
-            <div className="absolute top-3 left-3 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 text-stone-800 dark:text-stone-100 border border-stone-200 dark:border-stone-700 shadow-sm flex items-center gap-3 text-[11px] font-medium">
+            <div className="absolute top-3 left-3 max-w-[75%] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 text-stone-800 dark:text-stone-100 border border-stone-200 dark:border-stone-700 shadow-sm flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-green-600" /> ملاءمة 60+
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-purple-600" /> مقابلة/عرض
+              </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> فئة A
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-600" /> فئة B
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-600" /> فئة B
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-teal-700" /> تجمع
@@ -902,6 +939,19 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                     <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
                       {PIPELINE_LABELS[selected.pipeline_status] ?? selected.pipeline_status}
                     </span>
+                    {selected.fit_score !== null && selected.fit_score !== undefined && selected.fit_score > 0 && (
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                          selected.fit_score >= 60
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : selected.fit_score >= 35
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                            : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300'
+                        }`}
+                      >
+                        ملاءمة {selected.fit_score}
+                      </span>
+                    )}
                   </div>
                   <h3 className="font-bold text-base leading-snug">{selected.name_display}</h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400">
@@ -1018,6 +1068,19 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
                         {PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}
                       </span>
+                      {comp.fit_score !== null && comp.fit_score !== undefined && comp.fit_score > 0 && (
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            comp.fit_score >= 60
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                              : comp.fit_score >= 35
+                              ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                              : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300'
+                          }`}
+                        >
+                          ملاءمة {comp.fit_score}
+                        </span>
+                      )}
                       {comp.has_developers === 'yes' && (
                         <span className="text-[11px] px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-medium">
                           لديهم مطورون

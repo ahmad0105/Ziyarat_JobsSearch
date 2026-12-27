@@ -111,4 +111,62 @@ export const DEFAULT_TEMPLATES: Omit<MessageTemplate, 'updated_at'>[] = [
       'As promised, here is the digital copy of my CV: {cv_link}\n\n' +
       'Looking forward to staying in touch.\nBest regards,\n{my_name}',
   },
+  {
+    id: 'tpl-interview-confirm-ar',
+    stage: 'interview_confirm',
+    lang: 'ar',
+    activity: 'general',
+    title: 'تأكيد موعد المقابلة',
+    subject: 'تأكيد موعد المقابلة — {company_name}',
+    body:
+      'السلام عليكم {contact_name}،\n' +
+      'أشكركم على الدعوة الكريمة لإجراء المقابلة مع {company_name}.\n' +
+      'أؤكد حضوري في الموعد المحدد بإذن الله، وأرفق رابط سيرتي الذاتية للاطلاع السريع:\n' +
+      '{cv_link}\n\n' +
+      'مع خالص التحية،\n{my_name}',
+  },
+  {
+    id: 'tpl-after-interview-ar',
+    stage: 'after_interview',
+    lang: 'ar',
+    activity: 'general',
+    title: 'شكر بعد المقابلة',
+    subject: 'شكراً لكم على المقابلة — {company_name}',
+    body:
+      'السلام عليكم {contact_name}،\n' +
+      'أشكركم جداً على وقتكم والحوار الممتع اليوم مع فريق {company_name}.\n' +
+      'ازداد حماسي للانضمام إليكم والمساهمة في مشاريعكم التقنية.\n' +
+      'سيرتي الذاتية متاحة دائماً عبر الرابط:\n' +
+      '{cv_link}\n\n' +
+      'أتطلع لسماع خطواتكم القادمة،\n{my_name}',
+  },
+  {
+    id: 'tpl-tech-test-submit-ar',
+    stage: 'tech_test_submit',
+    lang: 'ar',
+    activity: 'general',
+    title: 'تسليم الاختبار التقني',
+    subject: 'تسليم الاختبار التقني — {company_name}',
+    body:
+      'السلام عليكم {contact_name}،\n' +
+      'أتممت الاختبار التقني الخاص بـ {company_name} وأسعد بمشاركته معكم.\n' +
+      'رابط الكود والمشاريع على GitHub:\n' +
+      '{github}\n\n' +
+      'يسعدني شرح أي تفاصيل أو قرارات تقنية في أي وقت يناسبكم.\n' +
+      'مع التحية،\n{my_name}',
+  },
+  {
+    id: 'tpl-after-interview-en',
+    stage: 'after_interview',
+    lang: 'en',
+    activity: 'general',
+    title: 'Post-Interview Thank You',
+    subject: 'Thank you for the interview — {company_name}',
+    body:
+      'Hi {contact_name},\n\n' +
+      'Thank you so much for your time and the great conversation today with the {company_name} team. I enjoyed learning more about your engineering work and would be excited to contribute.\n\n' +
+      'For easy reference, here is my CV:\n{cv_link}\n\n' +
+      'Looking forward to hearing about the next steps.\n\n' +
+      'Best regards,\n{my_name}',
+  },
 ];

@@ -22,6 +22,9 @@ const STAGE_LABELS: Record<TemplateStage, string> = {
   after_call: 'بعد المكالمة',
   after_visit: 'بعد الزيارة',
   follow_up: 'متابعة',
+  interview_confirm: 'تأكيد مقابلة',
+  after_interview: 'شكر بعد المقابلة',
+  tech_test_submit: 'تسليم اختبار تقني',
 };
 
 export function TemplatesPage() {

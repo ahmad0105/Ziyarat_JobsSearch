@@ -55,6 +55,7 @@ companiesRouter.get('/map-pins', async (c) => {
         c.district, c.address, c.hub_building, c.category, c.specialty,
         c.detected_tech_stack,
         c.has_developers, COALESCE(c.hiring_signal, 'unknown') as hiring_signal,
+        c.fit_score,
         c.lat, c.lng, c.next_follow_up_at, c.last_contact_at,
         (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone,

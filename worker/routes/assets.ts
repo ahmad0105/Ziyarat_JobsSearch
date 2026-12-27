@@ -10,6 +10,15 @@ import type { CvVersion, MessageTemplate } from '../../shared/types';
 export const assetsRouter = new Hono<{ Bindings: WorkerEnv }>();
 
 const MAX_CV_BYTES = 1_572_864; // 1.5 MB
+const VALID_TEMPLATE_STAGES = new Set([
+  'first_contact',
+  'after_call',
+  'after_visit',
+  'follow_up',
+  'interview_confirm',
+  'after_interview',
+  'tech_test_submit',
+]);
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -174,6 +183,7 @@ assetsRouter.post('/templates', async (c) => {
   const title = String(body.title ?? '').trim();
   const tplBody = String(body.body ?? '').trim();
   const stage = String(body.stage ?? 'first_contact');
+  if (!VALID_TEMPLATE_STAGES.has(stage)) return c.json({ error: 'مرحلة القالب غير صالحة' }, 400);
   const lang = body.lang === 'en' ? 'en' : 'ar';
   const activity = String(body.activity ?? 'general').trim() || 'general';
   const subject = typeof body.subject === 'string' ? body.subject.trim() || null : null;
@@ -199,6 +209,8 @@ assetsRouter.put('/templates/:id', async (c) => {
   const title = String(body.title ?? '').trim();
   const tplBody = String(body.body ?? '').trim();
   if (!title || !tplBody) return c.json({ error: 'العنوان ونص القالب مطلوبان' }, 400);
+  const stage = String(body.stage ?? 'first_contact');
+  if (!VALID_TEMPLATE_STAGES.has(stage)) return c.json({ error: 'مرحلة القالب غير صالحة' }, 400);
 
   const now = nowIso();
   await c.env.DB.prepare(
@@ -206,7 +218,7 @@ assetsRouter.put('/templates/:id', async (c) => {
      WHERE id = ?`
   )
     .bind(
-      String(body.stage ?? 'first_contact'),
+      stage,
       body.lang === 'en' ? 'en' : 'ar',
       String(body.activity ?? 'general').trim() || 'general',
       title,
