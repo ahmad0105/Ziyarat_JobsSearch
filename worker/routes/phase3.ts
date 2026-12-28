@@ -1812,12 +1812,13 @@ phase3Router.post('/ai/read-card', async (c) => {
   interface GeminiApiResponse {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   }
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-  let geminiData: GeminiApiResponse | null = null;
-  let lastErrMsg = 'تعذر الاتصال بخدمة Gemini';
+  interface GeminiModelsList {
+    models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+  }
 
-  for (const model of models) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const callGemini = async (model: string): Promise<{ ok: boolean; status: number; data?: GeminiApiResponse; errText?: string }> => {
+    const cleanModel = model.replace(/^models\//, '');
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1838,26 +1839,76 @@ phase3Router.post('/ai/read-card', async (c) => {
         },
       }),
     });
-
     if (res.ok) {
-      geminiData = (await res.json()) as GeminiApiResponse;
+      return { ok: true, status: res.status, data: (await res.json()) as GeminiApiResponse };
+    }
+    return { ok: false, status: res.status, errText: await res.text().catch(() => '') };
+  };
+
+  const models = [
+    'gemini-flash-latest',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+    'gemini-1.5-flash',
+  ];
+  let geminiData: GeminiApiResponse | null = null;
+  let modelUsed = '';
+  let lastErrMsg = 'تعذر الاتصال بخدمة Gemini';
+  let all404 = true;
+
+  for (const model of models) {
+    const attempt = await callGemini(model);
+    if (attempt.ok && attempt.data) {
+      geminiData = attempt.data;
+      modelUsed = model;
+      all404 = false;
       break;
     }
-
-    const errText = await res.text().catch(() => '');
-    lastErrMsg = `خطأ Gemini (${res.status})`;
-    if (res.status === 404 || res.status === 400) {
-      // Try fallback model
-      console.warn('Gemini model fallback:', model, res.status, errText.slice(0, 200));
-      continue;
-    }
-    if (res.status === 429) {
+    lastErrMsg = `خطأ Gemini (${attempt.status})`;
+    if (attempt.status === 429) {
+      all404 = false;
       return c.json(
         { error: 'تم بلوغ حد الطلبات المجاني في Gemini حالياً — جرّب بعد دقيقة أو استخدم «لصق نص (Live Text)»', code: 'GEMINI_RATE_LIMIT' },
         429
       );
     }
-    break;
+    if (attempt.status !== 404) {
+      all404 = false;
+      console.warn('Gemini error:', model, attempt.status, (attempt.errText ?? '').slice(0, 200));
+      if (attempt.status !== 400) break;
+      continue;
+    }
+    console.warn('Gemini 404 fallback:', model);
+  }
+
+  // Dynamic model discovery if all hardcoded names returned 404
+  if (!geminiData && all404) {
+    try {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+      );
+      if (listRes.ok) {
+        const listData = (await listRes.json()) as GeminiModelsList;
+        const candidates = (listData.models ?? [])
+          .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+          .map((m) => (m.name ?? '').replace(/^models\//, ''))
+          .filter((n) => /flash/i.test(n) && !/(tts|image|embedding|audio|live|thinking|lite-preview)/i.test(n))
+          .sort((a, b) => b.localeCompare(a));
+
+        for (const picked of candidates.slice(0, 3)) {
+          const attempt = await callGemini(picked);
+          if (attempt.ok && attempt.data) {
+            geminiData = attempt.data;
+            modelUsed = picked;
+            break;
+          }
+          lastErrMsg = `خطأ Gemini (${attempt.status})`;
+        }
+      }
+    } catch {
+      // keep lastErrMsg
+    }
   }
 
   const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
@@ -1931,6 +1982,7 @@ phase3Router.post('/ai/read-card', async (c) => {
   return c.json({
     ok: true,
     source: 'gemini',
+    model_used: modelUsed,
     result: {
       card_type: cardType,
       confidence,
