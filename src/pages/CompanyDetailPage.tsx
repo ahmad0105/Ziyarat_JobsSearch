@@ -76,12 +76,14 @@ import { CompanyPhase3Tools } from '../components/CompanyPhase3Tools';
 
 interface CompanyDetailPageProps {
   companyId: string;
+  initialTab?: SubTab;
+  backLabel?: string;
   onBack: () => void;
 }
 
 let sharedCache: SharedCompanyAssets | null = null;
 
-export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps) {
+export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabel = 'الشركات', onBack }: CompanyDetailPageProps) {
   const { confirm, toastError } = useToast();
   const [data, setData] = useState<DetailData | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -89,7 +91,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const [cvs, setCvs] = useState<CvVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<SubTab>('overview');
+  const [subTab, setSubTab] = useState<SubTab>(initialTab);
+  const [briefFields, setBriefFields] = useState({ work_hours: '', referred_by: '', careers_url: '' });
   const [toast, setToast] = useState<string | null>(null);
   const [postCallSuggestion, setPostCallSuggestion] = useState<{ label: string; tab: SubTab } | null>(null);
 
@@ -213,6 +216,11 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         specialty: detail.company.specialty ?? '',
         address: detail.company.address ?? '',
         notes: detail.company.notes ?? '',
+      });
+      setBriefFields({
+        work_hours: detail.company.work_hours ?? '',
+        referred_by: detail.company.referred_by ?? '',
+        careers_url: detail.company.careers_url ?? '',
       });
       setInfoDirty(false);
 
@@ -621,6 +629,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     try {
       // Use ?self=1 so fetching the file to attach does not count as a recruiter view
       const res = await fetch(`${window.location.origin}/cv/${cv.share_token}?self=1`);
+      if (!res.ok) throw new Error('تعذر تحميل ملف السيرة الذاتية للمشاركة');
       const blob = await res.blob();
       const file = new File([blob], cv.filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -628,7 +637,10 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       } else if (navigator.share) {
         await navigator.share({ title: cv.label, url: publicUrl });
       }
-    } catch { /* cancelled */ }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      toastError(err instanceof Error ? err.message : 'تعذرت مشاركة ملف السيرة الذاتية');
+    }
   };
 
   if (loading) return <div className="h-48 rounded-2xl bg-white dark:bg-stone-900 animate-pulse" />;
@@ -674,7 +686,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           className="touch-target px-3 rounded-xl hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1.5 text-sm font-medium"
         >
           <ArrowRight className="w-4 h-4" />
-          <span>الشركات</span>
+          <span>{backLabel}</span>
         </button>
         <button
           type="button"
@@ -857,8 +869,11 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       {/* SUBTAB 1: OVERVIEW (Doorstep Brief + Contacts + Info + Timeline + Provenance) */}
       {subTab === 'overview' && (
         <div className="space-y-4">
-          {/* Doorstep Pre-Visit & Hiring Brief (collapsible accordion on mobile) */}
-          <details className="group rounded-2xl bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-900/60 overflow-hidden" open>
+          {/* Doorstep Pre-Visit & Hiring Brief (collapsed by default on mobile so Contacts appear first!) */}
+          <details
+            className="group rounded-2xl bg-teal-50/60 dark:bg-teal-950/20 border border-teal-200/80 dark:border-teal-900/60 overflow-hidden"
+            open={typeof window !== 'undefined' && window.innerWidth >= 640}
+          >
             <summary className="list-none cursor-pointer p-4 flex flex-wrap items-center justify-between gap-2 select-none">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-bold text-sm text-teal-900 dark:text-teal-200">
@@ -1007,26 +1022,35 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
-                defaultValue={company.work_hours ?? ''}
-                onBlur={(e) => {
-                  if (e.target.value !== (company.work_hours ?? '')) patchCompany({ work_hours: e.target.value }, 'تم حفظ ساعات الدوام');
+                value={briefFields.work_hours}
+                onChange={(e) => setBriefFields((prev) => ({ ...prev, work_hours: e.target.value }))}
+                onBlur={() => {
+                  if (briefFields.work_hours !== (company.work_hours ?? '')) {
+                    void patchCompany({ work_hours: briefFields.work_hours }, 'تم حفظ ساعات الدوام');
+                  }
                 }}
                 placeholder="ساعات الدوام (مثلاً: أحد-خميس 9-5)"
                 className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
               />
               <input
-                defaultValue={company.referred_by ?? ''}
-                onBlur={(e) => {
-                  if (e.target.value !== (company.referred_by ?? '')) patchCompany({ referred_by: e.target.value }, 'تم حفظ التوصية');
+                value={briefFields.referred_by}
+                onChange={(e) => setBriefFields((prev) => ({ ...prev, referred_by: e.target.value }))}
+                onBlur={() => {
+                  if (briefFields.referred_by !== (company.referred_by ?? '')) {
+                    void patchCompany({ referred_by: briefFields.referred_by }, 'تم حفظ التوصية');
+                  }
                 }}
                 placeholder="توصية من (Referral)..."
                 className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
               />
               <input
                 dir="ltr"
-                defaultValue={company.careers_url ?? ''}
-                onBlur={(e) => {
-                  if (e.target.value !== (company.careers_url ?? '')) patchCompany({ careers_url: e.target.value }, 'تم حفظ رابط الوظائف');
+                value={briefFields.careers_url}
+                onChange={(e) => setBriefFields((prev) => ({ ...prev, careers_url: e.target.value }))}
+                onBlur={() => {
+                  if (briefFields.careers_url !== (company.careers_url ?? '')) {
+                    void patchCompany({ careers_url: briefFields.careers_url }, 'تم حفظ رابط الوظائف');
+                  }
                 }}
                 placeholder="https://company.sa/careers"
                 className="h-10 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-xs"
@@ -1686,6 +1710,60 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           companyName={company.name_display}
         />
       )}
+
+      {/* Sticky Mobile Field Action Bar (replaces bottom nav inside CompanyDetailPage) */}
+      <div className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-stone-900/95 backdrop-blur border-t border-stone-200 dark:border-stone-800 px-2.5 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-lg">
+        <div className="grid grid-cols-4 gap-1.5">
+          {phones[0] ? (
+            <a
+              href={`tel:${phones[0].value}`}
+              className="touch-target rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-1"
+            >
+              <Phone className="w-4 h-4" />
+              <span>اتصال</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSubTab('call')}
+              className="touch-target rounded-xl bg-stone-100 dark:bg-stone-800 text-stone-500 text-xs font-medium flex items-center justify-center gap-1"
+            >
+              <Phone className="w-4 h-4" />
+              <span>مكالمة</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab('outreach');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="touch-target rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>رسالة</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowQr(true)}
+            className="touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center justify-center gap-1"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>QR</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab('visit');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="touch-target rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-bold flex items-center justify-center gap-1"
+          >
+            <MapPin className="w-4 h-4" />
+            <span>زيارة</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

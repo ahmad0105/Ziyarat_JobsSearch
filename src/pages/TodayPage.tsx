@@ -32,6 +32,7 @@ import {
   PIPELINE_LABELS,
   VISIT_OUTCOME_LABELS,
   formatRiyadhDateTime,
+  normalizeSaudiPhone,
 } from '../../shared/utils';
 import type { DailyTargets, InterviewRecord } from '../../shared/types';
 
@@ -113,7 +114,7 @@ interface TodayData {
 }
 
 interface TodayPageProps {
-  onOpenCompany: (id: string) => void;
+  onOpenCompany: (id: string, initialTab?: 'overview' | 'call' | 'visit' | 'interview' | 'outreach') => void;
   onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string; missingFollowUp?: boolean }) => void;
   onStartTour?: () => void;
   onNavigateTab?: (tab: 'settings' | 'cv' | 'templates' | 'companies') => void;
@@ -126,7 +127,7 @@ interface ReadinessState {
 }
 
 export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigateTab }: TodayPageProps) {
-  const { toastSuccess } = useToast();
+  const { confirm, toastSuccess, toastError } = useToast();
   const [data, setData] = useState<TodayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -192,30 +193,41 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
         await load();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تحديث المتابعة');
+      toastError(err instanceof Error ? err.message : 'تعذر تحديث المتابعة');
     } finally {
       setBusyId(null);
     }
   };
 
-  // Zero-Guilt Backlog Triage: spreads stale overdue follow-ups across next 5 Saudi business days
+  // Zero-Guilt Backlog Triage: spreads stale overdue follow-ups across next 5 Saudi business days in 1 atomic batch
   const handleTriageBacklog = async () => {
     if (!data?.dueFollowUps.length || triaging) return;
+    const items = data.dueFollowUps.slice(3); // keep top 3 urgent for today
+    if (items.length === 0) return;
+    if (
+      !(await confirm({
+        title: 'توزيع المتأخرات على الأسبوع',
+        message: `سيتم الإبقاء على أهم 3 متابعات لليوم، وتوزيع ${items.length} متابعة أخرى على أيام العمل الخمسة القادمة (الأحد–الخميس). متابعة؟`,
+        confirmText: 'توزيع الآن',
+      }))
+    ) {
+      return;
+    }
     setTriaging(true);
     try {
-      const items = data.dueFollowUps.slice(3); // keep top 3 urgent for today
-      for (let i = 0; i < items.length; i++) {
-        const dayOffset = (i % 5) + 1;
-        await apiFetchWithOfflineQueue(`/api/companies/${items[i].id}/snooze`, {
-          method: 'POST',
-          offlineLabel: 'توزيع متابعة',
-          body: JSON.stringify({ until: addSaudiBusinessDaysIso(dayOffset) }),
-        });
-      }
+      const payload = items.map((item, i) => ({
+        companyId: item.id,
+        follow_up_at: addSaudiBusinessDaysIso((i % 5) + 1),
+      }));
+      await apiFetchWithOfflineQueue('/api/followups/bulk-snooze', {
+        method: 'POST',
+        offlineLabel: `توزيع ${items.length} متابعة`,
+        body: JSON.stringify({ items: payload }),
+      });
       toastSuccess(`تم توزيع ${items.length} متابعة بهدوء على أيام العمل القادمة (الأحد–الخميس) ✓`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تنظيم المتأخرات');
+      toastError(err instanceof Error ? err.message : 'تعذر تنظيم المتأخرات');
     } finally {
       setTriaging(false);
     }
@@ -323,7 +335,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
                   )}
                   <button
                     type="button"
-                    onClick={() => onOpenCompany(hv.id)}
+                    onClick={() => onOpenCompany(hv.id, 'outreach')}
                     className="touch-target px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
                   >
                     متابعة الآن
@@ -595,7 +607,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
           ) : data?.dueFollowUps.length ? (
             <div className="divide-y divide-stone-100 dark:divide-stone-800">
               {data.dueFollowUps.map((item) => {
-                const waDigits = item.primary_phone?.replace(/\D/g, '');
+                const waDigits = (normalizeSaudiPhone(item.primary_phone ?? '') ?? item.primary_phone ?? '').replace(/\D/g, '');
                 return (
                   <div key={item.id} className="py-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -700,7 +712,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2 px-1">
                   <button
                     type="button"
-                    onClick={() => onOpenCompany(item.id)}
+                    onClick={() => onOpenCompany(item.id, 'visit')}
                     className="min-w-0 flex-1 text-right"
                   >
                     <div className="font-medium text-sm truncate">{item.name_display}</div>

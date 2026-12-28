@@ -32,7 +32,7 @@ const STAGE_LABELS: Record<TemplateStage, string> = {
 };
 
 export function TemplatesPage() {
-  const { confirm, toastSuccess } = useToast();
+  const { confirm, toastSuccess, toastError } = useToast();
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Partial<MessageTemplate> | null>(null);
@@ -89,9 +89,13 @@ export function TemplatesPage() {
 
   const handleDelete = async (id: string) => {
     if (!(await confirm({ title: 'حذف القالب', message: 'هل تريد حذف هذا القالب؟', confirmText: 'حذف', danger: true }))) return;
-    await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
-    toastSuccess('تم حذف القالب');
-    await load();
+    try {
+      await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
+      toastSuccess('تم حذف القالب');
+      await load();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر حذف القالب');
+    }
   };
 
   return (

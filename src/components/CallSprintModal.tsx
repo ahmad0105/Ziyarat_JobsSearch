@@ -13,8 +13,9 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useToast } from './ToastConfirm';
 import type { CallOutcome, Company, UserProfile } from '../../shared/types';
-import { CALL_OUTCOME_LABELS, PHONE_TYPE_LABELS } from '../../shared/utils';
+import { CALL_OUTCOME_LABELS, PHONE_TYPE_LABELS, normalizeSaudiPhone } from '../../shared/utils';
 
 interface CallSprintModalProps {
   companies: Company[];
@@ -33,6 +34,8 @@ interface PriorityApiItem {
   specialty: string | null;
   pipeline_status: Company['pipeline_status'];
   primary_phone: string | null;
+  primary_phone_type?: Company['primary_phone_type'];
+  primary_whatsapp_consent?: number;
   fit_score?: number | null;
   score_reason?: string | null;
   hub_building?: string | null;
@@ -65,8 +68,9 @@ export function CallSprintModal({
   onOpenCompany,
   preferPriority = true,
 }: CallSprintModalProps) {
+  const { toastError } = useToast();
   const [source, setSource] = useState<'priority' | 'page'>(preferPriority ? 'priority' : 'page');
-  const [priorityQueue, setPriorityQueue] = useState<(Company & { _reasons?: string[]; _score?: number })[]>([]);
+  const [priorityQueue, setPriorityQueue] = useState<(Company & { _reasons?: string[]; _score?: number; _waConsent?: number })[]>([]);
   const [priorityLoading, setPriorityLoading] = useState(preferPriority);
   const [idx, setIdx] = useState(0);
   const [notes, setNotes] = useState('');
@@ -112,13 +116,15 @@ export function CallSprintModal({
             specialty: i.specialty,
             pipeline_status: i.pipeline_status,
             primary_phone: i.primary_phone,
+            primary_phone_type: i.primary_phone_type ?? null,
             fit_score: i.fit_score ?? null,
             score_reason: i.score_reason ?? null,
             hub_building: i.hub_building ?? null,
             do_not_contact: 0,
             _reasons: i.reasons,
             _score: i.score,
-          })) as (Company & { _reasons?: string[]; _score?: number })[];
+            _waConsent: i.primary_whatsapp_consent ?? 0,
+          })) as (Company & { _reasons?: string[]; _score?: number; _waConsent?: number })[];
         setPriorityQueue(mapped);
       })
       .catch(() => setSource('page'))
@@ -135,15 +141,18 @@ export function CallSprintModal({
       const pending = pendingRef.current;
       if (pending) {
         pendingRef.current = null;
+        let appointmentIso: string | null = null;
+        if (pending.appointmentAt) {
+          const parsed = new Date(`${pending.appointmentAt}:00+03:00`);
+          if (!Number.isNaN(parsed.getTime())) appointmentIso = parsed.toISOString();
+        }
         void apiFetchWithOfflineQueue(`/api/companies/${pending.company.id}/calls`, {
           method: 'POST',
           offlineLabel: `مكالمة سريعة: ${pending.company.name_display}`,
           body: JSON.stringify({
             outcome: pending.outcome,
             contact_person: pending.contactPerson.trim() || null,
-            appointment_at: pending.appointmentAt
-              ? new Date(`${pending.appointmentAt}:00+03:00`).toISOString()
-              : null,
+            appointment_at: appointmentIso,
             whatsapp_consent: pending.waConsent,
             notes: pending.notes.trim() || null,
           }),
@@ -155,6 +164,7 @@ export function CallSprintModal({
   const pageCallable = companies.filter((c) => c.primary_phone && c.do_not_contact !== 1) as (Company & {
     _reasons?: string[];
     _score?: number;
+    _waConsent?: number;
   })[];
   const callable = source === 'priority' ? priorityQueue : pageCallable;
 
@@ -180,15 +190,15 @@ export function CallSprintModal({
       });
       setLoggedCount((n) => n + 1);
       if (!isQueuedResult(res)) onLogged();
-    } catch {
-      // keep silent; offline queue handles network issues
+    } catch (err) {
+      toastError(err instanceof Error ? `فشل حفظ المكالمة (${payload.company.name_display}): ${err.message}` : 'تعذر حفظ المكالمة');
     } finally {
       setSaving(false);
     }
   };
 
   const handleOutcome = (outcome: CallOutcome) => {
-    if (done || saving) return;
+    if (done || saving || !cur) return;
     if (pendingCommit && timerRef.current) {
       window.clearTimeout(timerRef.current);
       void commitCall(pendingCommit);
@@ -232,7 +242,7 @@ export function CallSprintModal({
 
   const done = !priorityLoading && idx >= callable.length;
   const cur = callable[Math.min(idx, Math.max(0, callable.length - 1))];
-  const waDigits = cur?.primary_phone?.replace(/\D/g, '') ?? '';
+  const waDigits = (normalizeSaudiPhone(cur?.primary_phone ?? '') ?? cur?.primary_phone ?? '').replace(/\D/g, '');
 
   // Laptop 1-6 hotkeys for rapid calling triage
   useEffect(() => {
@@ -330,34 +340,36 @@ export function CallSprintModal({
           </button>
         </div>
 
-        {/* Source switch */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-stone-100 dark:bg-stone-800">
-          <button
-            type="button"
-            onClick={() => {
-              setSource('priority');
-              setIdx(0);
-            }}
-            className={`h-9 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 ${
-              source === 'priority' ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs' : 'text-stone-500'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>قائمة الأولوية ({priorityQueue.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSource('page');
-              setIdx(0);
-            }}
-            className={`h-9 rounded-lg text-xs font-bold ${
-              source === 'page' ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs' : 'text-stone-500'
-            }`}
-          >
-            الصفحة الحالية ({pageCallable.length})
-          </button>
-        </div>
+        {/* Source switch (hidden when opened without page companies, e.g. from TodayPage) */}
+        {pageCallable.length > 0 && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-stone-100 dark:bg-stone-800">
+            <button
+              type="button"
+              onClick={() => {
+                setSource('priority');
+                setIdx(0);
+              }}
+              className={`h-9 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 ${
+                source === 'priority' ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs' : 'text-stone-500'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>قائمة الأولوية ({priorityQueue.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSource('page');
+                setIdx(0);
+              }}
+              className={`h-9 rounded-lg text-xs font-bold ${
+                source === 'page' ? 'bg-white dark:bg-stone-900 text-teal-700 dark:text-teal-300 shadow-xs' : 'text-stone-500'
+              }`}
+            >
+              الصفحة الحالية ({pageCallable.length})
+            </button>
+          </div>
+        )}
 
         {/* 2s Undo Snackbar */}
         {pendingCommit && (
@@ -469,10 +481,11 @@ export function CallSprintModal({
                   href={`https://wa.me/${waDigits}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="touch-target h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2"
+                  title={cur._waConsent === 1 ? 'موافقة واتساب موثّقة' : 'تنبيه: لم تُوثّق موافقة واتساب بعد'}
+                  className="touch-target h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-1.5"
                 >
                   <MessageCircle className="w-4 h-4" />
-                  <span>واتساب</span>
+                  <span>{cur._waConsent === 1 ? 'واتساب ✓' : 'واتساب'}</span>
                 </a>
               ) : (
                 <div className="h-12 rounded-xl border border-dashed border-stone-200 dark:border-stone-700 text-xs text-stone-400 flex items-center justify-center">

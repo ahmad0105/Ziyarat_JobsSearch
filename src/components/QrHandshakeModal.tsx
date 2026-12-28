@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import { Check, Copy, Download, MessageCircle, QrCode, X } from 'lucide-react';
 import type { CvVersion, UserProfile } from '../../shared/types';
+import { normalizeSaudiPhone } from '../../shared/utils';
 
 interface QrHandshakeModalProps {
   onClose: () => void;
@@ -63,7 +64,8 @@ export function QrHandshakeModal({
   }, [cv, companyId]);
 
   const waUrl = useMemo(() => {
-    const digits = (profile?.phone ?? '').replace(/\D+/g, '');
+    const normalized = normalizeSaudiPhone(profile?.phone ?? '') ?? profile?.phone ?? '';
+    const digits = normalized.replace(/\D+/g, '');
     if (!digits) return '';
     const myName = profile?.name?.trim() || 'أحمد';
     const coPart = companyName ? ` لشركة ${companyName}` : '';
@@ -99,8 +101,10 @@ export function QrHandshakeModal({
     const a = document.createElement('a');
     a.href = url;
     a.download = `${(profile?.name?.trim() || 'contact').replace(/\s+/g, '_')}.vcf`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

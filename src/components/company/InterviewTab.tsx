@@ -180,7 +180,12 @@ export function InterviewTab({
                   </div>
                   <div className="flex items-center gap-1.5">
                     {iv.meeting_url && (
-                      <a href={iv.meeting_url} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs inline-flex items-center gap-1">
+                      <a
+                        href={/^https?:\/\//i.test(iv.meeting_url) ? iv.meeting_url : `https://${iv.meeting_url}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs inline-flex items-center gap-1"
+                      >
                         <Video className="w-3.5 h-3.5" />
                         <span>اجتماع</span>
                       </a>

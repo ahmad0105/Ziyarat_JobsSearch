@@ -16,9 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useToast } from '../components/ToastConfirm';
 import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { buildMultiStopGoogleMapsUrl, optimizeRoute } from '../lib/ics';
 import type { MapPin as MapPinItem, PipelineStatus } from '../../shared/types';
+import type { SubTab } from '../components/company/types';
 import {
   ACCESS_TYPE_LABELS,
   HIRING_STAGE_LABELS,
@@ -31,7 +34,7 @@ import {
 } from '../../shared/utils';
 
 interface MapPageProps {
-  onOpenCompany: (id: string) => void;
+  onOpenCompany: (id: string, initialTab?: SubTab) => void;
   initialStartTour?: boolean;
   onConsumedStartTour?: () => void;
 }
@@ -165,9 +168,11 @@ function pinFillColor(comp: MapPinItem, isInTour: boolean): string {
 }
 
 export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }: MapPageProps) {
+  const { toastSuccess, toastError } = useToast();
   const effectiveKey = getEnvMapsKey();
 
   const [companies, setCompanies] = useState<MapPinItem[]>([]);
+  const [loggingStopId, setLoggingStopId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -576,6 +581,47 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
     }
   };
 
+  const handleQuickCompleteStop = async (cur: MapPinItem, safeIdx: number) => {
+    if (visitedStopIds.includes(cur.id)) {
+      if (safeIdx < optimizedTour.ordered.length - 1) {
+        const next = safeIdx + 1;
+        setTourStepIdx(next);
+        handleFocusOnMap(optimizedTour.ordered[next]);
+      }
+      return;
+    }
+    setLoggingStopId(cur.id);
+    try {
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${cur.id}/visits`, {
+        method: 'POST',
+        offlineLabel: `زيارة سريعة: ${cur.name_display}`,
+        body: JSON.stringify({
+          outcome: 'worth_researching',
+          cv_handed: true,
+          notes: 'تمت الزيارة خلال جولة اليوم الميدانية',
+        }),
+      });
+      setVisitedStopIds((prev) => (prev.includes(cur.id) ? prev : [...prev, cur.id]));
+      setCompanies((prev) =>
+        prev.map((c) => (c.id === cur.id ? { ...c, pipeline_status: 'visited' } : c))
+      );
+      toastSuccess(
+        isQueuedResult(res)
+          ? `تم حفظ زيارة ${cur.name_display} في طابور الأوفلاين ✓`
+          : `تم تسجيل زيارة ${cur.name_display} في قاعدة البيانات ✓`
+      );
+      if (safeIdx < optimizedTour.ordered.length - 1) {
+        const next = safeIdx + 1;
+        setTourStepIdx(next);
+        handleFocusOnMap(optimizedTour.ordered[next]);
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر تسجيل الزيارة');
+    } finally {
+      setLoggingStopId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -721,7 +767,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                   </a>
                   <button
                     type="button"
-                    onClick={() => onOpenCompany(cur.id)}
+                    onClick={() => onOpenCompany(cur.id, 'visit')}
                     className="touch-target px-3.5 rounded-xl bg-stone-100 dark:bg-stone-800 text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <Building2 className="w-3.5 h-3.5" />
@@ -729,26 +775,22 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setVisitedStopIds((prev) => (prev.includes(cur.id) ? prev : [...prev, cur.id]));
-                      if (safeIdx < optimizedTour.ordered.length - 1) {
-                        const next = safeIdx + 1;
-                        setTourStepIdx(next);
-                        handleFocusOnMap(optimizedTour.ordered[next]);
-                      }
-                    }}
-                    className={`touch-target px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 ${
+                    disabled={loggingStopId === cur.id}
+                    onClick={() => void handleQuickCompleteStop(cur, safeIdx)}
+                    className={`touch-target px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 ${
                       visitedStopIds.includes(cur.id)
                         ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
                         : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                     }`}
                   >
                     <span>
-                      {visitedStopIds.includes(cur.id)
+                      {loggingStopId === cur.id
+                        ? 'جارٍ التسجيل...'
+                        : visitedStopIds.includes(cur.id)
                         ? 'تمت المحطة ✓'
                         : safeIdx < optimizedTour.ordered.length - 1
-                        ? 'تمت ← التالية'
-                        : 'إنهاء المحطة ✓'}
+                        ? 'تمت الزيارة ← التالية'
+                        : 'تسجيل وإنهاء المحطة ✓'}
                     </span>
                   </button>
                   <a

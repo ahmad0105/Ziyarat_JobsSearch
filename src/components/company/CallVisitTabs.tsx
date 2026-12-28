@@ -1,7 +1,8 @@
 import { Calendar, Camera, Phone } from 'lucide-react';
 import { downloadIcsEvent } from '../../lib/ics';
+import { addSaudiBusinessDaysIso } from '../../../shared/saudiCalendar';
 import type { CallOutcome, Company, CompanyContact, VisitOutcome } from '../../../shared/types';
-import { CALL_OUTCOME_LABELS, COMMON_TECH_STACKS, VISIT_OUTCOME_LABELS } from '../../../shared/utils';
+import { CALL_OUTCOME_LABELS, COMMON_TECH_STACKS, VISIT_OUTCOME_LABELS, getRiyadhTodayDateStr } from '../../../shared/utils';
 import type { CallFormState, VisitFormState } from './types';
 
 interface CallTabProps {
@@ -245,20 +246,19 @@ export function VisitTab({
             <label className="text-xs text-stone-500">تاريخ المتابعة القادمة</label>
             <div className="flex gap-1">
               {[
-                { label: '+1ي', days: 1 },
-                { label: '+3ي', days: 3 },
-                { label: '+أسبوع', days: 7 },
-                { label: '+أسبوعين', days: 14 },
+                { label: '+1 يوم عمل', days: 1 },
+                { label: '+3 أيام عمل', days: 3 },
+                { label: '+أسبوع', days: 5 },
+                { label: '+أسبوعين', days: 10 },
               ].map((chip) => (
                 <button
                   key={chip.label}
                   type="button"
                   onClick={() => {
-                    const riyadhMs = Date.now() + 3 * 3600 * 1000 + chip.days * 86400 * 1000;
-                    const d = new Date(riyadhMs).toISOString().slice(0, 10);
-                    setVisitForm({ ...visitForm, follow_up_date: d });
+                    const iso = addSaudiBusinessDaysIso(chip.days);
+                    setVisitForm({ ...visitForm, follow_up_date: getRiyadhTodayDateStr(new Date(iso)) });
                   }}
-                  className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
+                  className="px-2 py-1 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
                 >
                   {chip.label}
                 </button>

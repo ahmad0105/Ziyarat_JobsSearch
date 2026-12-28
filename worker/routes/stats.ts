@@ -325,6 +325,8 @@ interface PriorityRow {
   unfollowed_cv_view: number;
   bad_visit_or_no_openings: number;
   repeated_no_answer: number;
+  primary_phone_type: string | null;
+  primary_whatsapp_consent: number;
   score: number;
 }
 
@@ -403,6 +405,18 @@ statsRouter.get('/priority', async (c) => {
           ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
           LIMIT 1
         ) AS primary_phone,
+        (
+          SELECT cc.phone_type FROM company_contacts cc
+          WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
+          LIMIT 1
+        ) AS primary_phone_type,
+        COALESCE((
+          SELECT cc.whatsapp_consent FROM company_contacts cc
+          WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
+          LIMIT 1
+        ), 0) AS primary_whatsapp_consent,
         (
           SELECT cc.value FROM company_contacts cc
           WHERE cc.company_id = c.id AND cc.contact_type = 'email'

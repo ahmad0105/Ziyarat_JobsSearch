@@ -23,6 +23,7 @@ export interface FlushResult {
   synced: number;
   failed: number;
   remaining: number;
+  authExpired?: boolean;
 }
 
 export interface QueuedMutationResult {
@@ -72,15 +73,18 @@ function readQueue(): OfflineAction[] {
   }
 }
 
-function writeQueue(items: OfflineAction[]): void {
+function writeQueue(items: OfflineAction[], throwOnQuota = false): void {
   try {
     if (items.length === 0) {
       localStorage.removeItem(STORAGE_KEY);
     } else {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     }
-  } catch {
-    // storage full or unavailable
+  } catch (err) {
+    if (throwOnQuota) {
+      throw new Error('ذاكرة التخزين المحلية ممتلئة — تعذر حفظ العملية أوفلاين (حاول بدون صورة أو أفرغ الطابور)');
+    }
+    console.warn('writeQueue storage error:', err);
   }
   notifyListeners();
 }
@@ -177,7 +181,7 @@ export function enqueueOfflineAction(input: {
 
   const queue = readQueue();
   queue.push(action);
-  writeQueue(queue);
+  writeQueue(queue, true);
   return action;
 }
 
@@ -195,12 +199,13 @@ export async function flushOfflineQueue(): Promise<FlushResult> {
 
     let synced = 0;
     let failed = 0;
+    let authExpired = false;
     const remaining: OfflineAction[] = [];
     let networkDropped = false;
 
     for (let i = 0; i < initial.length; i++) {
       const action = initial[i];
-      if (networkDropped) {
+      if (networkDropped || authExpired) {
         remaining.push(action);
         continue;
       }
@@ -217,6 +222,10 @@ export async function flushOfflineQueue(): Promise<FlushResult> {
 
         if (res.ok) {
           synced += 1;
+        } else if (res.status === 401 || res.status === 403) {
+          // Cloudflare Access session expired — keep queued, stop flushing until user re-authenticates
+          authExpired = true;
+          remaining.push(action);
         } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
           // Permanent client error — surface to user instead of silently dropping
           failed += 1;
@@ -245,7 +254,16 @@ export async function flushOfflineQueue(): Promise<FlushResult> {
     }
 
     writeQueue(remaining);
-    return { synced, failed, remaining: remaining.length };
+    // Invalidate cached API GET responses so synced mutations are immediately visible
+    if (synced > 0 && typeof window !== 'undefined' && 'caches' in window) {
+      try {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.filter((k) => k.includes('api')).map((k) => window.caches.delete(k)));
+      } catch {
+        // ignore cache API errors
+      }
+    }
+    return { synced, failed, remaining: remaining.length, authExpired };
   })().finally(() => {
     activeFlush = null;
   });
@@ -329,7 +347,9 @@ export function useOfflineQueue() {
       const result = await flushOfflineQueue();
       setPendingCount(result.remaining);
       setFailedActions(getFailedActions());
-      if (result.synced > 0 && result.remaining === 0 && getFailedActions().length === 0) {
+      if (result.authExpired) {
+        setLastSyncMessage('انتهت جلسة الدخول — أعد تحديث الصفحة لإكمال مزامنة العمليات المعلّقة');
+      } else if (result.synced > 0 && result.remaining === 0 && getFailedActions().length === 0) {
         setLastSyncMessage(`تمت مزامنة ${result.synced} عملية بنجاح`);
       } else if (result.synced > 0 && result.remaining > 0) {
         setLastSyncMessage(`تمت مزامنة ${result.synced} عملية، وتبقى ${result.remaining}`);

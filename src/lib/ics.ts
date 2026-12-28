@@ -1,4 +1,4 @@
-import { haversineKm } from '../../shared/utils';
+import { getRiyadhTodayDateStr, haversineKm } from '../../shared/utils';
 
 export interface CalendarEventInput {
   title: string;
@@ -51,7 +51,7 @@ export function downloadIcsEvent(ev: CalendarEventInput): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `ziyarat-${start.toISOString().slice(0, 10)}.ics`;
+  a.download = `ziyarat-${getRiyadhTodayDateStr(start)}.ics`;
   document.body.appendChild(a);
   a.click();
   a.remove();

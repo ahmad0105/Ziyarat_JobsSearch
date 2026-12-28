@@ -207,6 +207,28 @@ activitiesRouter.post('/companies/:id/snooze', async (c) => {
   return c.json({ ok: true, next_follow_up_at: nextFollowUp });
 });
 
+// --- Bulk Snooze Follow-ups (atomic D1 batch, avoids 27+ sequential HTTP calls) ---
+activitiesRouter.post('/followups/bulk-snooze', async (c) => {
+  const body = await c.req.json<{ items?: Array<{ companyId?: string; follow_up_at?: string | null }> }>();
+  const items = Array.isArray(body?.items) ? body.items.slice(0, 50) : [];
+  if (items.length === 0) return c.json({ error: 'لا توجد عناصر للتحديث' }, 400);
+
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
+  for (const item of items) {
+    const cid = typeof item.companyId === 'string' ? item.companyId.trim() : '';
+    const nextAt = typeof item.follow_up_at === 'string' && item.follow_up_at.trim() ? item.follow_up_at.trim() : null;
+    if (!cid) continue;
+    stmts.push(
+      c.env.DB.prepare(`UPDATE companies SET next_follow_up_at = ?, updated_at = ? WHERE id = ?`)
+        .bind(nextAt, now, cid)
+    );
+  }
+  if (stmts.length === 0) return c.json({ error: 'لا توجد شركات صالحة' }, 400);
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true, updated: stmts.length });
+});
+
 // --- Interviews CRUD ---
 activitiesRouter.post('/companies/:id/interviews', async (c) => {
   const companyId = c.req.param('id');

@@ -22,6 +22,8 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
 
   const load = async () => {
     setLoading(true);
+    setLoading(true);
+    setError(null);
     try {
       const res = await apiFetch<{ cvs: CvVersion[] }>('/api/cvs');
       setCvs(res.cvs);
@@ -79,6 +81,9 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
     try {
       // Fetch with ?self=1 so sharing your own file never inflates recruiter view stats
       const res = await fetch(getSelfPreviewUrl(cv.share_token));
+      if (!res.ok) {
+        throw new Error('تعذر تحميل ملف السيرة الذاتية للمشاركة');
+      }
       const blob = await res.blob();
       const file = new File([blob], cv.filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -90,8 +95,9 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
         return;
       }
       await handleCopy(cv);
-    } catch {
-      // User cancelled share
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      toastError(err instanceof Error ? err.message : 'تعذرت مشاركة ملف السيرة الذاتية');
     }
   };
 
@@ -106,9 +112,13 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
 
   const deleteCv = async (id: string) => {
     if (!(await confirm({ title: 'حذف السيرة الذاتية', message: 'حذف هذه النسخة من السيرة الذاتية؟ سيتم تعطيل رابطها نهائياً.', confirmText: 'حذف', danger: true }))) return;
-    await apiFetch(`/api/cvs/${id}`, { method: 'DELETE' });
-    toastSuccess('تم حذف النسخة');
-    await load();
+    try {
+      await apiFetch(`/api/cvs/${id}`, { method: 'DELETE' });
+      toastSuccess('تم حذف النسخة');
+      await load();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر حذف السيرة الذاتية');
+    }
   };
 
   const toggleViews = async (id: string) => {

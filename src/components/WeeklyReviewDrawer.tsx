@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, Clock, Flame, Sparkles, TrendingUp, X } from 'lucide-react';
 import { apiFetchWithOfflineQueue } from '../lib/offlineQueue';
+import { useToast } from './ToastConfirm';
 import { addSaudiBusinessDaysIso } from '../../shared/saudiCalendar';
 import { PIPELINE_LABELS } from '../../shared/utils';
 
@@ -51,6 +52,7 @@ function deltaBadge(cur: number, prev: number) {
 }
 
 export function WeeklyReviewDrawer({ data, onClose, onOpenCompany, onRescued }: WeeklyReviewDrawerProps) {
+  const { toastError } = useToast();
   const [step, setStep] = useState(0);
   const [rescuedIds, setRescuedIds] = useState<string[]>([]);
 
@@ -64,13 +66,17 @@ export function WeeklyReviewDrawer({ data, onClose, onOpenCompany, onRescued }: 
 
   const ws = data.weeklySummary;
   const handleRescue = async (companyId: string) => {
-    await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
-      method: 'POST',
-      offlineLabel: 'إعادة جدولة فرصة دافئة',
-      body: JSON.stringify({ until: addSaudiBusinessDaysIso(1) }),
-    });
-    setRescuedIds((prev) => [...prev, companyId]);
-    onRescued();
+    try {
+      await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
+        method: 'POST',
+        offlineLabel: 'إعادة جدولة فرصة دافئة',
+        body: JSON.stringify({ until: addSaudiBusinessDaysIso(1) }),
+      });
+      setRescuedIds((prev) => [...prev, companyId]);
+      onRescued();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذرت إعادة جدولة الشركة');
+    }
   };
 
   const steps = ['إنجاز الأسبوع', 'ما الذي ينجح فعلاً؟', 'إنقاذ الفرص الصامتة'];

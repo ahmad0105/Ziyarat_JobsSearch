@@ -38,6 +38,7 @@ interface LayoutProps {
   onSyncNow?: () => void;
   onRetryFailed?: (id: string) => void;
   onDiscardFailed?: (id: string) => void;
+  hideMobileNav?: boolean;
   children: React.ReactNode;
 }
 
@@ -67,6 +68,7 @@ export function Layout({
   onSyncNow,
   onRetryFailed,
   onDiscardFailed,
+  hideMobileNav = false,
   children,
 }: LayoutProps) {
   return (
@@ -268,30 +270,32 @@ export function Layout({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-stone-900/95 backdrop-blur border-t border-stone-200 dark:border-stone-800 pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-5">
-          {PRIMARY_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                className={`flex flex-col items-center justify-center py-2 min-h-[56px] gap-0.5 text-[11px] font-medium transition-colors ${
-                  active
-                    ? 'text-teal-700 dark:text-teal-400'
-                    : 'text-stone-500 dark:text-stone-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Mobile Bottom Navigation (hidden on detail screens that provide their own sticky action bar) */}
+      {!hideMobileNav && (
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-stone-900/95 backdrop-blur border-t border-stone-200 dark:border-stone-800 pb-[env(safe-area-inset-bottom)]">
+          <div className="grid grid-cols-5">
+            {PRIMARY_NAV.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  className={`flex flex-col items-center justify-center py-2 min-h-[56px] gap-0.5 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'text-teal-700 dark:text-teal-400'
+                      : 'text-stone-500 dark:text-stone-400'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

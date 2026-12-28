@@ -179,13 +179,13 @@ export function formatRiyadhDate(iso: string | null | undefined): string {
   }).format(d);
 }
 
-export function getRiyadhTodayDateStr(): string {
+export function getRiyadhTodayDateStr(date: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Riyadh',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
+  }).format(date);
   return parts; // YYYY-MM-DD
 }
 

@@ -3,6 +3,18 @@ import { Layout, type NavTab } from './components/Layout';
 import { TodayPage } from './pages/TodayPage';
 import { useOfflineQueue } from './lib/offlineQueue';
 import { CommandPalette } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import type { SubTab } from './components/company/types';
+
+const TAB_LABELS: Record<NavTab, string> = {
+  today: 'اليوم',
+  companies: 'الشركات',
+  templates: 'القوالب',
+  cv: 'السيرة الذاتية',
+  map: 'الخريطة',
+  stats: 'الإحصائيات',
+  settings: 'الإعدادات',
+};
 
 // Code-split heavy secondary pages so Today loads blazingly fast on Jeddah 4G
 const CompaniesPage = lazy(() => import('./pages/CompaniesPage').then((m) => ({ default: m.CompaniesPage })));
@@ -179,6 +191,7 @@ export default function App() {
 
   const handleNavigate = (tab: NavTab) => {
     setSelectedCompanyId(null);
+    setInitialCompanyTab('overview');
     setActiveTab(tab);
     const nextHash = buildHash(tab, null);
     if (window.location.hash !== nextHash) {
@@ -186,8 +199,11 @@ export default function App() {
     }
   };
 
-  const handleOpenCompany = (id: string) => {
+  const [initialCompanyTab, setInitialCompanyTab] = useState<SubTab>('overview');
+
+  const handleOpenCompany = (id: string, tab: SubTab = 'overview') => {
     setReturnTab(activeTab);
+    setInitialCompanyTab(tab);
     setSelectedCompanyId(id);
     setActiveTab('companies');
     const nextHash = buildHash('companies', id);
@@ -215,22 +231,26 @@ export default function App() {
       onSyncNow={() => void syncNow()}
       onRetryFailed={retryFailed}
       onDiscardFailed={discardFailed}
+      hideMobileNav={Boolean(selectedCompanyId)}
     >
-      <Suspense
-        fallback={
-          <div className="space-y-3 py-2">
-            <div className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
-            <div className="h-40 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
-          </div>
-        }
-      >
-        {selectedCompanyId ? (
-          <CompanyDetailPage
-            key={selectedCompanyId}
-            companyId={selectedCompanyId}
-            onBack={handleBackFromCompany}
-          />
-        ) : activeTab === 'today' ? (
+      <ErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="space-y-3 py-2">
+              <div className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+              <div className="h-40 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+            </div>
+          }
+        >
+          {selectedCompanyId ? (
+            <CompanyDetailPage
+              key={`${selectedCompanyId}:${initialCompanyTab}`}
+              companyId={selectedCompanyId}
+              initialTab={initialCompanyTab}
+              backLabel={TAB_LABELS[returnTab] ?? 'الشركات'}
+              onBack={handleBackFromCompany}
+            />
+          ) : activeTab === 'today' ? (
           <TodayPage
             onOpenCompany={handleOpenCompany}
             onGoCompanies={(opts) => {
@@ -280,6 +300,7 @@ export default function App() {
           <StatsPage onOpenCompany={handleOpenCompany} />
         )}
       </Suspense>
+      </ErrorBoundary>
 
       {showPalette && (
         <CommandPalette

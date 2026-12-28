@@ -1,8 +1,24 @@
 import { AlertTriangle, Mail, MessageCircle, Share2 } from 'lucide-react';
 import { apiFetchWithOfflineQueue } from '../../lib/offlineQueue';
 import { useToast } from '../ToastConfirm';
+import { addSaudiBusinessDaysIso } from '../../../shared/saudiCalendar';
 import type { Company, CompanyContact, CvVersion, MessageTemplate } from '../../../shared/types';
 import { PHONE_TYPE_LABELS } from '../../../shared/utils';
+
+const VAR_LABELS: Record<string, string> = {
+  contact_name: 'اسم المستلم',
+  company_name: 'اسم الشركة',
+  activity: 'نشاط الشركة',
+  my_name: 'اسمك (من الإعدادات)',
+  cv_link: 'رابط السيرة الذاتية (من تبويب السيرة)',
+  github: 'رابط GitHub',
+  linkedin: 'رابط LinkedIn',
+  phone: 'رقم جوالك',
+  tech_stack: 'التقنيات',
+  district: 'الحي',
+  hub_building: 'البرج/المبنى',
+  referred_by: 'المرشّح/الواسطة',
+};
 
 interface OutreachTabProps {
   companyId: string;
@@ -203,9 +219,8 @@ export function OutreachTab({
 
       {outMissing.length > 0 && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
-          الإرسال محظور حتى تُملأ المتغيرات الفارغة: <code dir="ltr">{outMissing.join(', ')}</code>
-          {outMissing.includes('my_name') && ' (أضف اسمك من الإعدادات)'}
-          {outMissing.includes('cv_link') && ' (ارفع سيرتك الذاتية من تبويب السيرة)'}
+          الإرسال محظور حتى تُملأ الحقول الناقصة:{' '}
+          <span className="font-bold">{outMissing.map((k) => VAR_LABELS[k] ?? k).join('، ')}</span>
         </div>
       )}
 
@@ -240,9 +255,9 @@ export function OutreachTab({
         </button>
         <button
           type="button"
-          disabled={actionBusy || !outBody.trim()}
+          disabled={actionBusy || !outBody.trim() || company.do_not_contact === 1 || /\{[a-z_]+\}/i.test(outBody)}
           onClick={onCopyAndLog}
-          className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1.5"
+          className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
         >
           نسخ وتسجيل
         </button>
@@ -258,13 +273,13 @@ export function OutreachTab({
         )}
       </div>
 
-      {/* 3-7-14 Follow-up Cadence Quick Chips */}
+      {/* 3-7-14 Follow-up Cadence Quick Chips (Saudi Business Days) */}
       <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-stone-500">
         <span>جدولة متابعة بعد الإرسال:</span>
         {[
-          { label: '+3 أيام (متابعة 1)', days: 3 },
-          { label: '+7 أيام (متابعة 2)', days: 7 },
-          { label: '+14 يوم (متابعة أخيرة)', days: 14 },
+          { label: '+3 أيام عمل', days: 3 },
+          { label: '+5 أيام عمل', days: 5 },
+          { label: '+10 أيام عمل', days: 10 },
         ].map((cad) => (
           <button
             key={cad.days}
@@ -273,16 +288,16 @@ export function OutreachTab({
               try {
                 await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
                   method: 'POST',
-                  offlineLabel: `جدولة متابعة +${cad.days} يوم`,
-                  body: JSON.stringify({ days: cad.days }),
+                  offlineLabel: `جدولة متابعة +${cad.days} أيام عمل`,
+                  body: JSON.stringify({ until: addSaudiBusinessDaysIso(cad.days) }),
                 });
-                showToast(`تمت جدولة المتابعة بعد ${cad.days} أيام ✓`);
+                showToast(`تمت جدولة المتابعة بعد ${cad.days} أيام عمل (الأحد–الخميس) ✓`);
                 await onReload();
               } catch (err) {
                 toastError(err instanceof Error ? err.message : 'تعذرت الجدولة');
               }
             }}
-            className="px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 hover:bg-teal-100 dark:hover:bg-teal-900 font-medium"
+            className="touch-target px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 hover:bg-teal-100 dark:hover:bg-teal-900 font-medium"
           >
             {cad.label}
           </button>

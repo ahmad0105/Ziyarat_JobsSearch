@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api';
 import { useToast } from '../components/ToastConfirm';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type { DailyTargets, FilterKeywordsConfig, UserProfile } from '../../shared/types';
+import { getRiyadhTodayDateStr } from '../../shared/utils';
 
 interface SettingsResponse {
   profile: UserProfile;
@@ -37,7 +38,18 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (!restoring) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [restoring]);
 
   useEffect(() => {
     (async () => {
@@ -100,9 +112,11 @@ export function SettingsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ziyarat-backup${includePhotos ? '' : '-lite'}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `ziyarat-backup${includePhotos ? '' : '-lite'}-${getRiyadhTodayDateStr()}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       const nowIso = new Date().toISOString();
       try {
         localStorage.setItem(LAST_BACKUP_KEY, nowIso);
@@ -133,6 +147,7 @@ export function SettingsPage() {
     ) {
       return;
     }
+    setRestoring(true);
     try {
       const json = JSON.parse(await file.text()) as { data?: Record<string, Record<string, unknown>[]> };
       const data = json?.data;
@@ -176,6 +191,8 @@ export function SettingsPage() {
       const errText = err instanceof Error ? err.message : 'فشل استيراد النسخة الاحتياطية';
       setMsg({ text: errText, kind: 'error' });
       toastError(errText);
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -421,25 +438,28 @@ export function SettingsPage() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            disabled={restoring}
             onClick={() => handleExport(true)}
-            className="touch-target px-4 rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-sm font-medium inline-flex items-center gap-2"
+            className="touch-target px-4 rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
             <span>تصدير كامل (مع الصور)</span>
           </button>
           <button
             type="button"
+            disabled={restoring}
             onClick={() => handleExport(false)}
-            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-medium inline-flex items-center gap-2"
+            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
             <span>تصدير خفيف (بدون صور)</span>
           </button>
-          <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer">
+          <label className={`touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-sm font-medium inline-flex items-center gap-2 ${restoring ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
             <Upload className="w-4 h-4" />
-            <span>استيراد نسخة احتياطية</span>
+            <span>{restoring ? 'جارٍ الاستعادة...' : 'استيراد نسخة احتياطية'}</span>
             <input
               type="file"
+              disabled={restoring}
               accept="application/json,.json"
               onChange={(e) => {
                 const f = e.target.files?.[0];
