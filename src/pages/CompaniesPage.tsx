@@ -61,6 +61,7 @@ interface SavedFilters {
   accessType: string;
   hiringSignal: string;
   district: string;
+  hubBuilding: string;
   hasDev: string;
   hasPhone: string;
   hasEmail: string;
@@ -104,6 +105,8 @@ export function CompaniesPage({
   const [accessType, setAccessType] = useState(initialSaved.accessType ?? '');
   const [hiringSignal, setHiringSignal] = useState(initialSaved.hiringSignal ?? '');
   const [district, setDistrict] = useState(initialSaved.district ?? '');
+  const [hubBuilding, setHubBuilding] = useState(initialSaved.hubBuilding ?? '');
+  const [hubOptions, setHubOptions] = useState<{ name: string; total: number; unvisited: number }[]>([]);
   const [hasDev, setHasDev] = useState(initialSaved.hasDev ?? '');
   const [hasPhone, setHasPhone] = useState(initialSaved.hasPhone ?? '');
   const [hasEmail, setHasEmail] = useState(initialSaved.hasEmail ?? '');
@@ -190,16 +193,22 @@ export function CompaniesPage({
   }, [addForm]);
 
   useEffect(() => {
+    apiFetch<{ hubs?: { name: string; total: number; unvisited: number }[] }>('/api/companies/hubs')
+      .then((res) => setHubOptions(res.hubs ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     try {
       sessionStorage.setItem(
         FILTERS_STORAGE_KEY,
         JSON.stringify({
           q, cls, status, hiringStage, accessType, hiringSignal,
-          district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page,
+          district, hubBuilding, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page,
         })
       );
     } catch { /* ignore */ }
-  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page]);
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hubBuilding, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, page]);
 
   const fetchList = async (targetPage = page) => {
     setLoading(true);
@@ -216,6 +225,7 @@ export function CompaniesPage({
       if (accessType) sp.set('access_type', accessType);
       if (hiringSignal) sp.set('hiring_signal', hiringSignal);
       if (district) sp.set('district', district);
+      if (hubBuilding) sp.set('hub_building', hubBuilding);
       if (hasDev) sp.set('has_developers', hasDev);
       if (hasPhone) sp.set('has_phone', hasPhone);
       if (hasEmail) sp.set('has_email', hasEmail);
@@ -250,7 +260,7 @@ export function CompaniesPage({
     }, 180);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, missingFollowUp, sort, geo]);
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hubBuilding, hasDev, hasPhone, hasEmail, phoneType, lastContact, missingFollowUp, sort, geo]);
 
   useEffect(() => {
     if (viewMode !== 'pipeline') return;
@@ -459,7 +469,7 @@ export function CompaniesPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showAdd, showImport, showDedup, showCallSprint]);
 
-  const activeFilterCount = [status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
+  const activeFilterCount = [status, hiringStage, accessType, hiringSignal, district, hubBuilding, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
   const previewPhoneNorm = addForm.phone ? normalizeSaudiPhone(addForm.phone) : null;
   const previewPhoneType = previewPhoneNorm ? classifySaudiPhone(previewPhoneNorm) : null;
 
@@ -716,6 +726,21 @@ export function CompaniesPage({
               <option value="">كل الأحياء</option>
               {JEDDAH_DISTRICTS.map((d) => (
                 <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-stone-500 mb-1">البرج / المجمع</label>
+            <select
+              value={hubBuilding}
+              onChange={(e) => setHubBuilding(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            >
+              <option value="">كل الأبراج والمجمعات</option>
+              {hubOptions.map((h) => (
+                <option key={h.name} value={h.name}>
+                  {h.name.split('(')[0].trim()} ({h.unvisited}/{h.total})
+                </option>
               ))}
             </select>
           </div>

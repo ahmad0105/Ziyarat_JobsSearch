@@ -293,7 +293,7 @@ GITHUB_IGNORE_PATHS = {
 
 FIELDNAMES = [
     "class", "name", "category", "phones", "phone_types", "emails", "websites",
-    "cr_number", "district", "hub_building", "address", "lat", "lng",
+    "cr_number", "district", "hub_building", "floor_suite", "address", "lat", "lng",
     "confidence", "low_confidence", "filter_reason", "has_developers",
     "careers_url", "ats_platform", "detected_tech_stack", "hiring_signal",
     "linkedin_url", "whatsapp_url", "has_mobile_app", "engineering_proof",
@@ -441,6 +441,22 @@ def infer_district(address: str, lat_s: str, lng_s: str) -> str:
         if d < best_dist:
             best_name, best_dist = name, d
     return best_name if best_dist <= 5.5 else ""
+
+
+FLOOR_SUITE_RE = re.compile(
+    r"((?:floor|level|fl\.?)\s*\d+(?:\s*[,،\-]\s*(?:office|suite|unit|no\.?)\s*[A-Za-z0-9\-]+)?|"
+    r"(?:office|suite|unit)\s*(?:no\.?\s*)?[A-Za-z0-9\-]+|"
+    r"(?:الدور|الطابق)\s*(?:الأرضي|الارضي|الأول|الاول|الثاني|الثالث|الرابع|الخامس|\d+)(?:\s*[,،\-]?\s*(?:مكتب|جناح|رقم)\s*\d+)?|"
+    r"(?:مكتب|جناح)\s*(?:رقم\s*)?\d+)",
+    re.I,
+)
+
+
+def extract_floor_suite(address: str) -> str:
+    if not address:
+        return ""
+    m = FLOOR_SUITE_RE.search(address)
+    return m.group(1).strip() if m else ""
 
 
 def infer_hub_building(address: str, lat_s: str, lng_s: str) -> str:
@@ -1415,8 +1431,10 @@ def main():
             r["district"] = infer_district(r.get("address") or "", r.get("lat") or "", r.get("lng") or "")
         if not (r.get("hub_building") or "").strip():
             r["hub_building"] = infer_hub_building(r.get("address") or "", r.get("lat") or "", r.get("lng") or "")
+        if not (r.get("floor_suite") or "").strip():
+            r["floor_suite"] = extract_floor_suite(r.get("address") or "")
         for col, default_v in [
-            ("cr_number", ""), ("hub_building", ""), ("has_developers", "unknown"),
+            ("cr_number", ""), ("hub_building", ""), ("floor_suite", ""), ("has_developers", "unknown"),
             ("careers_url", ""), ("ats_platform", ""), ("detected_tech_stack", ""),
             ("hiring_signal", "unknown"), ("linkedin_url", ""), ("whatsapp_url", ""),
             ("has_mobile_app", ""), ("engineering_proof", ""),

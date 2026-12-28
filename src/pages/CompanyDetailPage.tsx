@@ -4,8 +4,6 @@ import {
   ArrowRight,
   Ban,
   Briefcase,
-  Calendar,
-  Camera,
   CheckCircle2,
   ExternalLink,
   Globe,
@@ -18,11 +16,20 @@ import {
   Plus,
   QrCode,
   Search,
-  Share2,
   Trash2,
-  Video,
 } from 'lucide-react';
 import { QrHandshakeModal } from '../components/QrHandshakeModal';
+import { CallTab, VisitTab } from '../components/company/CallVisitTabs';
+import { InterviewTab } from '../components/company/InterviewTab';
+import { OutreachTab } from '../components/company/OutreachTab';
+import {
+  SHARED_CACHE_TTL_MS,
+  pickTemplateForStatus,
+  type DetailData,
+  type InterviewFormState,
+  type SharedCompanyAssets,
+  type SubTab,
+} from '../components/company/types';
 import {
   apiFetch,
   clearDraft,
@@ -30,35 +37,25 @@ import {
   loadDraft,
   saveDraft,
 } from '../lib/api';
-import { downloadIcsEvent } from '../lib/ics';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { useToast } from '../components/ToastConfirm';
 import type {
   AccessType,
   CallOutcome,
-  CallRecord,
   Company,
   CompanyClass,
-  CompanyContact,
   CvVersion,
-  CvViewRecord,
   HasDevelopers,
   HiringSignal,
   HiringStage,
-  InterviewOutcome,
-  InterviewRecord,
-  InterviewStage,
-  MessageLog,
   MessageTemplate,
   PipelineStatus,
   UserProfile,
   VisitOutcome,
-  VisitRecord,
 } from '../../shared/types';
 import {
   ACCESS_TYPE_LABELS,
   CALL_OUTCOME_LABELS,
-  COMMON_TECH_STACKS,
   HIRING_SIGNAL_LABELS,
   HIRING_STAGE_LABELS,
   INTERVIEW_OUTCOME_LABELS,
@@ -75,55 +72,12 @@ import {
 } from '../../shared/utils';
 import { CompanyPhase3Tools } from '../components/CompanyPhase3Tools';
 
-interface DetailData {
-  company: Company;
-  contacts: CompanyContact[];
-  calls: CallRecord[];
-  visits: VisitRecord[];
-  messages: MessageLog[];
-  interviews?: InterviewRecord[];
-  cv_views?: CvViewRecord[];
-}
-
 interface CompanyDetailPageProps {
   companyId: string;
   onBack: () => void;
 }
 
-type SubTab = 'overview' | 'call' | 'visit' | 'interview' | 'outreach';
-
-// Lightweight module-level cache (60s TTL) to avoid re-fetching settings/templates/cvs on every company open
-const SHARED_CACHE_TTL_MS = 60_000;
-let sharedCache: {
-  fetchedAt: number;
-  profile: UserProfile;
-  templates: MessageTemplate[];
-  cvs: CvVersion[];
-} | null = null;
-
-function pickTemplateForStatus(
-  templates: MessageTemplate[],
-  status: PipelineStatus,
-  hiringStage?: HiringStage
-): MessageTemplate | undefined {
-  if (hiringStage === 'interview') {
-    const t = templates.find((x) => x.stage === 'interview_confirm') ?? templates.find((x) => x.stage === 'after_interview');
-    if (t) return t;
-  }
-  if (hiringStage === 'tech_test') {
-    const t = templates.find((x) => x.stage === 'tech_test_submit');
-    if (t) return t;
-  }
-  const desiredStage =
-    status === 'visited'
-      ? 'after_visit'
-      : status === 'follow_up'
-        ? 'follow_up'
-        : status === 'called' || status === 'visit_scheduled'
-          ? 'after_call'
-          : 'first_contact';
-  return templates.find((t) => t.stage === desiredStage) ?? templates[0];
-}
+let sharedCache: SharedCompanyAssets | null = null;
 
 export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps) {
   const { confirm, toastError } = useToast();
@@ -184,14 +138,14 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
   // Interview form (supports adding & editing existing interview)
   const [editingInterviewId, setEditingInterviewId] = useState<string | null>(null);
-  const [ivForm, setIvForm] = useState({
-    stage: 'hr' as InterviewStage,
+  const [ivForm, setIvForm] = useState<InterviewFormState>({
+    stage: 'hr',
     scheduled_at: '',
     meeting_url: '',
     location: '',
     interviewers: '',
     salary_range: '',
-    outcome: 'scheduled' as InterviewOutcome,
+    outcome: 'scheduled',
     feedback: '',
     notes: '',
   });
@@ -1401,719 +1355,78 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         </div>
       )}
 
-      {/* SUBTAB 2: CALL (with visible call script) */}
       {subTab === 'call' && (
-        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
-          {/* Visible Call Script */}
-          <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-1.5">
-            <div className="text-xs font-bold text-teal-800 dark:text-teal-300">نص المكالمة (Call Script)</div>
-            <p className="text-sm whitespace-pre-wrap leading-relaxed">{callScriptText}</p>
-          </div>
-
-          {phones.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {phones.map((p) => (
-                <a
-                  key={p.id}
-                  href={`tel:${p.value}`}
-                  onClick={() => setCallForm((f) => ({ ...f, contact_id: p.id }))}
-                  className="touch-target px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-2"
-                >
-                  <Phone className="w-4 h-4" />
-                  <span dir="ltr">{p.value}</span>
-                </a>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-3">
-            <div>
-              <label className="block text-xs text-stone-500 mb-1.5">نتيجة المكالمة *</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(Object.entries(CALL_OUTCOME_LABELS) as [CallOutcome, string][]).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setCallForm({ ...callForm, outcome: k })}
-                    className={`touch-target px-3 rounded-xl text-xs font-medium border transition-colors ${
-                      callForm.outcome === k
-                        ? 'bg-teal-700 text-white border-teal-700'
-                        : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                placeholder="اسم الشخص الذي تحدثت معه"
-                value={callForm.contact_person}
-                onChange={(e) => setCallForm({ ...callForm, contact_person: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <input
-                placeholder="منصبه (مثلاً: موارد بشرية / مدير تقني)"
-                value={callForm.contact_role}
-                onChange={(e) => setCallForm({ ...callForm, contact_role: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-stone-500 mb-1">موعد زيارة أو متابعة (اختياري)</label>
-              <div className="flex gap-2">
-                <input
-                  type="datetime-local"
-                  value={callForm.appointment_at}
-                  onChange={(e) => setCallForm({ ...callForm, appointment_at: e.target.value })}
-                  className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-                />
-                {callForm.appointment_at && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadIcsEvent({
-                        title: `موعد: ${company.name_display}`,
-                        location: company.address || company.district || 'جدة',
-                        description: callForm.notes,
-                        startIso: new Date(callForm.appointment_at).toISOString(),
-                        durationMinutes: 45,
-                      })
-                    }
-                    className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
-                  >
-                    <Calendar className="w-4 h-4 text-teal-700" />
-                    <span>تقويم</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2.5 text-sm py-1">
-              <input
-                type="checkbox"
-                checked={callForm.whatsapp_consent}
-                onChange={(e) => setCallForm({ ...callForm, whatsapp_consent: e.target.checked })}
-                className="w-5 h-5 rounded"
-              />
-              <span>وافق على استلام السيرة الذاتية عبر واتساب (يُسجّل مع التاريخ)</span>
-            </label>
-
-            <textarea
-              rows={3}
-              placeholder="ملاحظات المكالمة..."
-              value={callForm.notes}
-              onChange={(e) => setCallForm({ ...callForm, notes: e.target.value })}
-              className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-
-            <button
-              type="button"
-              disabled={actionBusy}
-              onClick={handleLogCall}
-              className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
-            >
-              {actionBusy ? 'جارٍ الحفظ...' : 'حفظ المكالمة'}
-            </button>
-          </div>
-        </div>
+        <CallTab
+          company={company}
+          phones={phones}
+          callScriptText={callScriptText}
+          callForm={callForm}
+          setCallForm={setCallForm}
+          actionBusy={actionBusy}
+          onLogCall={handleLogCall}
+        />
       )}
 
-      {/* SUBTAB 3: VISIT (30-second visit logger + photo < 200KB) */}
       {subTab === 'visit' && (
-        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
-          <div>
-            <label className="block text-xs text-stone-500 mb-1.5">نتيجة الزيارة *</label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {(Object.entries(VISIT_OUTCOME_LABELS) as [VisitOutcome, string][]).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setVisitForm({ ...visitForm, outcome: k })}
-                  className={`touch-target px-3 rounded-xl text-xs font-medium border transition-colors ${
-                    visitForm.outcome === k
-                      ? 'bg-teal-700 text-white border-teal-700'
-                      : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <input
-              placeholder="من قابلت؟"
-              value={visitForm.met_person}
-              onChange={(e) => setVisitForm({ ...visitForm, met_person: e.target.value })}
-              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-            <input
-              placeholder="منصبه (HR / CTO / استقبال)"
-              value={visitForm.met_role}
-              onChange={(e) => setVisitForm({ ...visitForm, met_role: e.target.value })}
-              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-            <input
-              placeholder="التقنيات المستخدمة (Tech Stack)"
-              value={visitForm.tech_stack}
-              onChange={(e) => setVisitForm({ ...visitForm, tech_stack: e.target.value })}
-              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {COMMON_TECH_STACKS.slice(0, 12).map((tech) => {
-              const active = visitForm.tech_stack.toLowerCase().includes(tech.toLowerCase());
-              return (
-                <button
-                  key={tech}
-                  type="button"
-                  onClick={() => {
-                    const list = visitForm.tech_stack
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    const next = active
-                      ? list.filter((s) => s.toLowerCase() !== tech.toLowerCase())
-                      : [...list, tech];
-                    setVisitForm({ ...visitForm, tech_stack: next.join(', ') });
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] border ${
-                    active
-                      ? 'bg-teal-700 text-white border-teal-700'
-                      : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
-                  }`}
-                >
-                  + {tech}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <label className="flex items-center gap-2.5 text-sm py-2">
-              <input
-                type="checkbox"
-                checked={visitForm.cv_handed}
-                onChange={(e) => setVisitForm({ ...visitForm, cv_handed: e.target.checked })}
-                className="w-5 h-5 rounded"
-              />
-              <span>تم تسليم السيرة الذاتية ورقياً</span>
-            </label>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs text-stone-500">تاريخ المتابعة القادمة</label>
-                <div className="flex gap-1">
-                  {[
-                    { label: '+1ي', days: 1 },
-                    { label: '+3ي', days: 3 },
-                    { label: '+أسبوع', days: 7 },
-                    { label: '+أسبوعين', days: 14 },
-                  ].map((chip) => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      onClick={() => {
-                        const riyadhMs = Date.now() + 3 * 3600 * 1000 + chip.days * 86400 * 1000;
-                        const d = new Date(riyadhMs).toISOString().slice(0, 10);
-                        setVisitForm({ ...visitForm, follow_up_date: d });
-                      }}
-                      className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <input
-                type="date"
-                value={visitForm.follow_up_date}
-                onChange={(e) => setVisitForm({ ...visitForm, follow_up_date: e.target.value })}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-            </div>
-          </div>
-
-          <textarea
-            rows={3}
-            placeholder="ملاحظات الزيارة..."
-            value={visitForm.notes}
-            onChange={(e) => setVisitForm({ ...visitForm, notes: e.target.value })}
-            className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-          />
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
-              <Camera className="w-4 h-4 text-teal-700" />
-              <span>إضافة صورة (تُضغط تلقائياً &lt; 200KB)</span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handlePhotoUpload(f);
-                }}
-                className="hidden"
-              />
-            </label>
-            {visitForm.photo_data && (
-              <div className="flex items-center gap-2">
-                <img src={visitForm.photo_data} alt="معاينة" className="h-12 w-12 rounded-lg object-cover border" />
-                <button type="button" onClick={() => setVisitForm({ ...visitForm, photo_data: '' })} className="text-xs text-red-600">
-                  إزالة
-                </button>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            disabled={actionBusy}
-            onClick={handleLogVisit}
-            className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
-          >
-            {actionBusy ? 'جارٍ الحفظ...' : 'حفظ الزيارة'}
-          </button>
-        </div>
+        <VisitTab
+          visitForm={visitForm}
+          setVisitForm={setVisitForm}
+          actionBusy={actionBusy}
+          onPhotoUpload={handlePhotoUpload}
+          onLogVisit={handleLogVisit}
+        />
       )}
 
-      {/* SUBTAB 4: INTERVIEWS & OFFERS */}
       {subTab === 'interview' && (
-        <div className="space-y-4">
-          <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
-            <h3 className="font-bold text-sm flex items-center gap-2">
-              <Briefcase className="w-4 h-4 text-purple-600" />
-              <span>تسجيل مقابلة أو اختبار تقني / عرض</span>
-            </h3>
-            <div className="grid grid-cols-2 gap-2.5">
-              <select
-                value={ivForm.stage}
-                onChange={(e) => setIvForm({ ...ivForm, stage: e.target.value as InterviewStage })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              >
-                {Object.entries(INTERVIEW_STAGE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-              <select
-                value={ivForm.outcome}
-                onChange={(e) => setIvForm({ ...ivForm, outcome: e.target.value as InterviewOutcome })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              >
-                {Object.entries(INTERVIEW_OUTCOME_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-              </select>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="datetime-local"
-                value={ivForm.scheduled_at}
-                onChange={(e) => setIvForm({ ...ivForm, scheduled_at: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <input
-                dir="ltr"
-                placeholder="رابط الاجتماع (Zoom / Meet / Teams)"
-                value={ivForm.meeting_url}
-                onChange={(e) => setIvForm({ ...ivForm, meeting_url: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                placeholder="أسماء المحاورين"
-                value={ivForm.interviewers}
-                onChange={(e) => setIvForm({ ...ivForm, interviewers: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <input
-                placeholder="نطاق الراتب / المزايا (اختياري)"
-                value={ivForm.salary_range}
-                onChange={(e) => setIvForm({ ...ivForm, salary_range: e.target.value })}
-                className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-            </div>
-            <textarea
-              rows={2}
-              placeholder="ملاحظات التحضير أو التغذية الراجعة (Feedback)..."
-              value={ivForm.feedback}
-              onChange={(e) => setIvForm({ ...ivForm, feedback: e.target.value })}
-              className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={async () => {
-                  if (actionBusy) return;
-                  setActionBusy(true);
-                  try {
-                    const payload = {
-                      ...ivForm,
-                      scheduled_at: ivForm.scheduled_at ? new Date(ivForm.scheduled_at).toISOString() : null,
-                    };
-                    if (editingInterviewId) {
-                      await apiFetchWithOfflineQueue(`/api/interviews/${editingInterviewId}`, {
-                        method: 'PATCH',
-                        offlineLabel: 'تعديل مقابلة',
-                        body: JSON.stringify(payload),
-                      });
-                      showToast('تم تحديث المقابلة ✓');
-                    } else {
-                      await apiFetchWithOfflineQueue(`/api/companies/${companyId}/interviews`, {
-                        method: 'POST',
-                        offlineLabel: 'تسجيل مقابلة',
-                        body: JSON.stringify(payload),
-                      });
-                      showToast('تم حفظ المقابلة ✓');
-                    }
-                    setEditingInterviewId(null);
-                    setIvForm({
-                      stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
-                      interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
-                    });
-                    await loadAll();
-                  } catch (err) {
-                    toastError(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
-                  } finally {
-                    setActionBusy(false);
-                  }
-                }}
-                className="flex-1 touch-target rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-medium text-sm"
-              >
-                {editingInterviewId ? 'تحديث المقابلة' : 'حفظ المقابلة'}
-              </button>
-              {editingInterviewId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingInterviewId(null);
-                    setIvForm({
-                      stage: 'hr', scheduled_at: '', meeting_url: '', location: '',
-                      interviewers: '', salary_range: '', outcome: 'scheduled', feedback: '', notes: '',
-                    });
-                  }}
-                  className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium"
-                >
-                  إلغاء التعديل
-                </button>
-              )}
-            </div>
-          </div>
-
-          {(data.interviews?.length ?? 0) > 0 && (
-            <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2.5">
-              <h4 className="font-bold text-sm">سجل المقابلات ({data.interviews?.length})</h4>
-              <div className="divide-y divide-stone-100 dark:divide-stone-800">
-                {data.interviews?.map((iv) => (
-                  <div key={iv.id} className="py-3 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-semibold text-sm">
-                        {INTERVIEW_STAGE_LABELS[iv.stage]} · <span className="text-purple-700 dark:text-purple-400">{INTERVIEW_OUTCOME_LABELS[iv.outcome]}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {iv.meeting_url && (
-                          <a href={iv.meeting_url} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs inline-flex items-center gap-1">
-                            <Video className="w-3.5 h-3.5" />
-                            <span>اجتماع</span>
-                          </a>
-                        )}
-                        {iv.scheduled_at && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              downloadIcsEvent({
-                                title: `مقابلة ${INTERVIEW_STAGE_LABELS[iv.stage]} — ${company.name_display}`,
-                                location: iv.location || iv.meeting_url || 'جدة',
-                                description: [iv.interviewers, iv.feedback].filter(Boolean).join('\n'),
-                                startIso: iv.scheduled_at!,
-                                durationMinutes: 60,
-                              })
-                            }
-                            className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
-                          >
-                            <Calendar className="w-3.5 h-3.5" />
-                            <span>.ics</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingInterviewId(iv.id);
-                            setIvForm({
-                              stage: iv.stage,
-                              scheduled_at: iv.scheduled_at
-                                ? (() => {
-                                    const dt = new Date(iv.scheduled_at!);
-                                    const local = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000);
-                                    return local.toISOString().slice(0, 16);
-                                  })()
-                                : '',
-                              meeting_url: iv.meeting_url ?? '',
-                              location: iv.location ?? '',
-                              interviewers: iv.interviewers ?? '',
-                              salary_range: iv.salary_range ?? '',
-                              outcome: iv.outcome,
-                              feedback: iv.feedback ?? '',
-                              notes: iv.notes ?? '',
-                            });
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-stone-800 text-xs font-medium hover:bg-stone-200 dark:hover:bg-stone-700"
-                        >
-                          تعديل
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (!(await confirm({ title: 'حذف المقابلة', message: 'هل تريد حذف هذه المقابلة؟', confirmText: 'حذف', danger: true }))) return;
-                            try {
-                              await apiFetch(`/api/interviews/${iv.id}`, { method: 'DELETE' });
-                              showToast('تم حذف المقابلة ✓');
-                              await loadAll();
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : 'فشل حذف المقابلة');
-                            }
-                          }}
-                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                          aria-label="حذف المقابلة"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="text-xs text-stone-500">
-                      {iv.scheduled_at ? formatRiyadhDateTime(iv.scheduled_at) : 'بدون موعد'}
-                      {iv.interviewers ? ` · ${iv.interviewers}` : ''}
-                      {iv.salary_range ? ` · الراتب: ${iv.salary_range}` : ''}
-                    </div>
-                    {iv.feedback && <p className="text-xs text-stone-600 dark:text-stone-300">{iv.feedback}</p>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <InterviewTab
+          companyId={companyId}
+          company={company}
+          interviews={data.interviews ?? []}
+          ivForm={ivForm}
+          setIvForm={setIvForm}
+          editingInterviewId={editingInterviewId}
+          setEditingInterviewId={setEditingInterviewId}
+          actionBusy={actionBusy}
+          setActionBusy={setActionBusy}
+          showToast={showToast}
+          onReload={loadAll}
+        />
       )}
 
-      {/* SUBTAB 5: OUTREACH (WhatsApp & Email with variable guard + consent warning) */}
       {subTab === 'outreach' && (
-        <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
-          {company.do_not_contact === 1 && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>تنبيه: هذه الشركة مُعلّمة بـ «عدم التواصل».</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setOutChannel('whatsapp');
-                if (phones[0]) setOutContactId(phones[0].id);
-              }}
-              className={`touch-target rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 border ${
-                outChannel === 'whatsapp'
-                  ? 'bg-emerald-700 text-white border-emerald-700'
-                  : 'border-stone-200 dark:border-stone-800'
-              }`}
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>واتساب (wa.me)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setOutChannel('email');
-                if (emails[0]) setOutContactId(emails[0].id);
-              }}
-              className={`touch-target rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 border ${
-                outChannel === 'email'
-                  ? 'bg-teal-700 text-white border-teal-700'
-                  : 'border-stone-200 dark:border-stone-800'
-              }`}
-            >
-              <Mail className="w-4 h-4" />
-              <span>بريد إلكتروني (mailto)</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs text-stone-500 mb-1">المستلم</label>
-              <select
-                value={outContactId}
-                onChange={(e) => setOutContactId(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              >
-                <option value="">اختر جهة اتصال</option>
-                {(outChannel === 'whatsapp' ? phones : emails).map((ct) => (
-                  <option key={ct.id} value={ct.id}>
-                    {ct.value} {ct.phone_type ? `(${PHONE_TYPE_LABELS[ct.phone_type].ar})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-stone-500 mb-1">القالب</label>
-              <select
-                value={outTemplateId}
-                onChange={(e) => setOutTemplateId(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              >
-                {templates.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-stone-500 mb-1">نسخة السيرة الذاتية</label>
-              <select
-                value={outCvId}
-                onChange={(e) => setOutCvId(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              >
-                <option value="">بدون سيرة</option>
-                {cvs.filter((x) => x.is_revoked === 0).map((cv) => (
-                  <option key={cv.id} value={cv.id}>{cv.label}{cv.is_default ? ' (افتراضية)' : ''}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <input
-                placeholder="اسم المستلم {contact_name} (مثلاً: فريق التوظيف)"
-                value={outContactName}
-                onChange={(e) => setOutContactName(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-              />
-              <div className="flex gap-1.5">
-                {['فريق التوظيف', 'Hiring Team'].map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setOutContactName(chip)}
-                    className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
-                  >
-                    {chip}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <input
-              placeholder="النشاط {activity}"
-              value={outActivity}
-              onChange={(e) => setOutActivity(e.target.value)}
-              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-          </div>
-
-          {outChannel === 'whatsapp' && selectedOutContact && selectedOutContact.whatsapp_consent !== 1 && (
-            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>تنبيه: لم تُسجّل موافقة واتساب لهذا الرقم بعد. يفضّل الاتصال أولاً أو توثيق الموافقة.</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleToggleConsent(selectedOutContact.id, true)}
-                className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[11px] shrink-0"
-              >
-                توثيق الموافقة الآن ✓
-              </button>
-            </div>
-          )}
-
-          {outMissing.length > 0 && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
-              الإرسال محظور حتى تُملأ المتغيرات الفارغة: <code dir="ltr">{outMissing.join(', ')}</code>
-              {outMissing.includes('my_name') && ' (أضف اسمك من الإعدادات)'}
-              {outMissing.includes('cv_link') && ' (ارفع سيرتك الذاتية من تبويب السيرة)'}
-            </div>
-          )}
-
-          {outChannel === 'email' && (
-            <input
-              placeholder="موضوع الرسالة"
-              value={outSubject}
-              onChange={(e) => setOutSubject(e.target.value)}
-              className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
-          )}
-
-          <textarea
-            rows={6}
-            value={outBody}
-            onChange={(e) => setOutBody(e.target.value)}
-            className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm leading-relaxed"
-          />
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={company.do_not_contact === 1 || outMissing.length > 0 || !outContactId}
-              onClick={handleSendOutreach}
-              className="flex-1 touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm disabled:opacity-40"
-            >
-              {company.do_not_contact === 1
-                ? 'الإرسال محظور (عدم التواصل)'
-                : outChannel === 'whatsapp'
-                  ? 'فتح واتساب وتسجيل الرسالة'
-                  : 'فتح الإيميل وتسجيل الرسالة'}
-            </button>
-            <button
-              type="button"
-              disabled={actionBusy || !outBody.trim()}
-              onClick={handleCopyAndLogOutreach}
-              className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              نسخ وتسجيل
-            </button>
-            {outCvId && (
-              <button
-                type="button"
-                onClick={handleShareCvFile}
-                className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-sm font-medium inline-flex items-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>مشاركة ملف السيرة</span>
-              </button>
-            )}
-          </div>
-
-          {/* 3-7-14 Follow-up Cadence Quick Chips */}
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-stone-500">
-            <span>جدولة متابعة بعد الإرسال:</span>
-            {[
-              { label: '+3 أيام (متابعة 1)', days: 3 },
-              { label: '+7 أيام (متابعة 2)', days: 7 },
-              { label: '+14 يوم (متابعة أخيرة)', days: 14 },
-            ].map((cad) => (
-              <button
-                key={cad.days}
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
-                      method: 'POST',
-                      offlineLabel: `جدولة متابعة +${cad.days} يوم`,
-                      body: JSON.stringify({ days: cad.days }),
-                    });
-                    showToast(`تمت جدولة المتابعة بعد ${cad.days} أيام ✓`);
-                    await loadAll();
-                  } catch (err) {
-                    toastError(err instanceof Error ? err.message : 'تعذرت الجدولة');
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 hover:bg-teal-100 dark:hover:bg-teal-900 font-medium"
-              >
-                {cad.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <OutreachTab
+          companyId={companyId}
+          company={company}
+          phones={phones}
+          emails={emails}
+          templates={templates}
+          cvs={cvs}
+          outChannel={outChannel}
+          setOutChannel={setOutChannel}
+          outContactId={outContactId}
+          setOutContactId={setOutContactId}
+          outTemplateId={outTemplateId}
+          setOutTemplateId={setOutTemplateId}
+          outCvId={outCvId}
+          setOutCvId={setOutCvId}
+          outContactName={outContactName}
+          setOutContactName={setOutContactName}
+          outActivity={outActivity}
+          setOutActivity={setOutActivity}
+          outSubject={outSubject}
+          setOutSubject={setOutSubject}
+          outBody={outBody}
+          setOutBody={setOutBody}
+          outMissing={outMissing}
+          selectedOutContact={selectedOutContact}
+          actionBusy={actionBusy}
+          onSend={handleSendOutreach}
+          onCopyAndLog={handleCopyAndLogOutreach}
+          onShareCvFile={handleShareCvFile}
+          onToggleConsent={handleToggleConsent}
+          showToast={showToast}
+          onReload={loadAll}
+        />
       )}
 
       {showQr && (

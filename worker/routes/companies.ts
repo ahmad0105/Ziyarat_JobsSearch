@@ -650,6 +650,7 @@ companiesRouter.post('/import-chunk', async (c) => {
     const careersUrl = (r.careers_url || '').trim() || null;
     const detectedStack = (r.detected_tech_stack || '').trim() || null;
     const hubBuilding = (r.hub_building || '').trim() || null;
+    const floorSuite = (r.floor_suite || '').trim() || null;
     const fitScore =
       r.fit_score !== undefined && r.fit_score !== '' && !Number.isNaN(Number(r.fit_score))
         ? Math.round(Number(r.fit_score))
@@ -714,6 +715,7 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextStack = editedSet.has('detected_tech_stack') ? existing.detected_tech_stack : (detectedStack || existing.detected_tech_stack || null);
       const nextHiringSig = editedSet.has('hiring_signal') ? (existing.hiring_signal || 'unknown') : (hiringSigVal !== 'unknown' ? hiringSigVal : (existing.hiring_signal || 'unknown'));
       const nextHub = editedSet.has('hub_building') ? existing.hub_building : (hubBuilding || existing.hub_building || null);
+      const nextFloor = editedSet.has('floor_suite') ? (existing.floor_suite ?? null) : (floorSuite || existing.floor_suite || null);
       const nextFitScore = editedSet.has('fit_score') ? (existing.fit_score ?? null) : (fitScore ?? existing.fit_score ?? null);
       const nextScoreReason = editedSet.has('score_reason') ? (existing.score_reason ?? null) : (scoreReason || existing.score_reason || null);
       const nextAts = editedSet.has('ats_platform') ? (existing.ats_platform ?? null) : (atsPlatform || existing.ats_platform || null);
@@ -730,7 +732,7 @@ companiesRouter.post('/import-chunk', async (c) => {
               name_ar = ?, name_en = ?, name_display = ?, name_normalized = ?,
               category = ?, company_class = ?, cr_number = ?, district = ?, address = ?, lat = ?, lng = ?,
               website = ?, domain = ?, has_developers = ?, careers_url = ?,
-              detected_tech_stack = ?, hiring_signal = ?, hub_building = ?,
+              detected_tech_stack = ?, hiring_signal = ?, hub_building = ?, floor_suite = ?,
               fit_score = ?, score_reason = ?, ats_platform = ?, linkedin_url = ?,
               whatsapp_url = ?, has_mobile_app = ?, engineering_proof = ?,
               confidence = ?, low_confidence = ?,
@@ -742,7 +744,7 @@ companiesRouter.post('/import-chunk', async (c) => {
             nextNameAr, nextNameEn, nextNameDisplay, nextNorm,
             nextCategory, nextClass, nextCr, nextDistrict, nextAddress, nextLat, nextLng,
             nextWebsite, nextDomain, nextHasDev, nextCareers,
-            nextStack, nextHiringSig, nextHub,
+            nextStack, nextHiringSig, nextHub, nextFloor,
             nextFitScore, nextScoreReason, nextAts, nextLinkedin,
             nextWhatsapp, nextMobileApp, nextEngProof,
             confidence ?? existing.confidence, lowConf,
@@ -759,18 +761,18 @@ companiesRouter.post('/import-chunk', async (c) => {
               id, name_ar, name_en, name_display, name_normalized, category,
               company_class, filter_reason, cr_number, district, address, lat, lng, coords_source,
               website, domain, has_developers, careers_url, detected_tech_stack,
-              hiring_signal, hub_building,
+              hiring_signal, hub_building, floor_suite,
               fit_score, score_reason, ats_platform, linkedin_url, whatsapp_url,
               has_mobile_app, engineering_proof, import_batch_id,
               pipeline_status, confidence, low_confidence,
               source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
           )
           .bind(
             companyId, nameAr, nameEn, name, nameNorm, category,
             cls, filterReason, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
             primaryWebsite, domain, hasDevVal, careersUrl, detectedStack,
-            hiringSigVal, hubBuilding,
+            hiringSigVal, hubBuilding, floorSuite,
             fitScore, scoreReason, atsPlatform, linkedinUrl, whatsappUrl,
             hasMobileApp, engineeringProof, batchId,
             confidence, lowConf,

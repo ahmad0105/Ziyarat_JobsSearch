@@ -1,0 +1,319 @@
+import { Calendar, Camera, Phone } from 'lucide-react';
+import { downloadIcsEvent } from '../../lib/ics';
+import type { CallOutcome, Company, CompanyContact, VisitOutcome } from '../../../shared/types';
+import { CALL_OUTCOME_LABELS, COMMON_TECH_STACKS, VISIT_OUTCOME_LABELS } from '../../../shared/utils';
+import type { CallFormState, VisitFormState } from './types';
+
+interface CallTabProps {
+  company: Company;
+  phones: CompanyContact[];
+  callScriptText: string;
+  callForm: CallFormState;
+  setCallForm: React.Dispatch<React.SetStateAction<CallFormState>>;
+  actionBusy: boolean;
+  onLogCall: () => void;
+}
+
+export function CallTab({
+  company,
+  phones,
+  callScriptText,
+  callForm,
+  setCallForm,
+  actionBusy,
+  onLogCall,
+}: CallTabProps) {
+  return (
+    <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
+      <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-1.5">
+        <div className="text-xs font-bold text-teal-800 dark:text-teal-300">نص المكالمة (Call Script)</div>
+        <p className="text-sm whitespace-pre-wrap leading-relaxed">{callScriptText}</p>
+      </div>
+
+      {phones.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {phones.map((p) => (
+            <a
+              key={p.id}
+              href={`tel:${p.value}`}
+              onClick={() => setCallForm((f) => ({ ...f, contact_id: p.id }))}
+              className="touch-target px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium inline-flex items-center gap-2"
+            >
+              <Phone className="w-4 h-4" />
+              <span dir="ltr">{p.value}</span>
+            </a>
+          ))}
+        </div>
+      )}
+
+      <div className="space-y-3">
+        <div>
+          <label className="block text-xs text-stone-500 mb-1.5">نتيجة المكالمة *</label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {(Object.entries(CALL_OUTCOME_LABELS) as [CallOutcome, string][]).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setCallForm({ ...callForm, outcome: k })}
+                className={`touch-target px-3 rounded-xl text-xs font-medium border transition-colors ${
+                  callForm.outcome === k
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <input
+            placeholder="اسم الشخص الذي تحدثت معه"
+            value={callForm.contact_person}
+            onChange={(e) => setCallForm({ ...callForm, contact_person: e.target.value })}
+            className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+          />
+          <input
+            placeholder="منصبه (مثلاً: موارد بشرية / مدير تقني)"
+            value={callForm.contact_role}
+            onChange={(e) => setCallForm({ ...callForm, contact_role: e.target.value })}
+            className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs text-stone-500 mb-1">موعد زيارة أو متابعة (اختياري)</label>
+          <div className="flex gap-2">
+            <input
+              type="datetime-local"
+              value={callForm.appointment_at}
+              onChange={(e) => setCallForm({ ...callForm, appointment_at: e.target.value })}
+              className="flex-1 h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+            />
+            {callForm.appointment_at && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadIcsEvent({
+                    title: `موعد: ${company.name_display}`,
+                    location: company.address || company.district || 'جدة',
+                    description: callForm.notes,
+                    startIso: new Date(callForm.appointment_at).toISOString(),
+                    durationMinutes: 45,
+                  })
+                }
+                className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs inline-flex items-center gap-1"
+              >
+                <Calendar className="w-4 h-4 text-teal-700" />
+                <span>تقويم</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2.5 text-sm py-1">
+          <input
+            type="checkbox"
+            checked={callForm.whatsapp_consent}
+            onChange={(e) => setCallForm({ ...callForm, whatsapp_consent: e.target.checked })}
+            className="w-5 h-5 rounded"
+          />
+          <span>وافق على استلام السيرة الذاتية عبر واتساب (يُسجّل مع التاريخ)</span>
+        </label>
+
+        <textarea
+          rows={3}
+          placeholder="ملاحظات المكالمة..."
+          value={callForm.notes}
+          onChange={(e) => setCallForm({ ...callForm, notes: e.target.value })}
+          className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+        />
+
+        <button
+          type="button"
+          disabled={actionBusy}
+          onClick={onLogCall}
+          className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
+        >
+          {actionBusy ? 'جارٍ الحفظ...' : 'حفظ المكالمة'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface VisitTabProps {
+  visitForm: VisitFormState;
+  setVisitForm: React.Dispatch<React.SetStateAction<VisitFormState>>;
+  actionBusy: boolean;
+  onPhotoUpload: (file: File) => void;
+  onLogVisit: () => void;
+}
+
+export function VisitTab({
+  visitForm,
+  setVisitForm,
+  actionBusy,
+  onPhotoUpload,
+  onLogVisit,
+}: VisitTabProps) {
+  return (
+    <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
+      <div>
+        <label className="block text-xs text-stone-500 mb-1.5">نتيجة الزيارة *</label>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {(Object.entries(VISIT_OUTCOME_LABELS) as [VisitOutcome, string][]).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setVisitForm({ ...visitForm, outcome: k })}
+              className={`touch-target px-3 rounded-xl text-xs font-medium border transition-colors ${
+                visitForm.outcome === k
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <input
+          placeholder="من قابلت؟"
+          value={visitForm.met_person}
+          onChange={(e) => setVisitForm({ ...visitForm, met_person: e.target.value })}
+          className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+        />
+        <input
+          placeholder="منصبه (HR / CTO / استقبال)"
+          value={visitForm.met_role}
+          onChange={(e) => setVisitForm({ ...visitForm, met_role: e.target.value })}
+          className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+        />
+        <input
+          placeholder="التقنيات المستخدمة (Tech Stack)"
+          value={visitForm.tech_stack}
+          onChange={(e) => setVisitForm({ ...visitForm, tech_stack: e.target.value })}
+          className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {COMMON_TECH_STACKS.slice(0, 12).map((tech) => {
+          const active = visitForm.tech_stack.toLowerCase().includes(tech.toLowerCase());
+          return (
+            <button
+              key={tech}
+              type="button"
+              onClick={() => {
+                const list = visitForm.tech_stack
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const next = active
+                  ? list.filter((s) => s.toLowerCase() !== tech.toLowerCase())
+                  : [...list, tech];
+                setVisitForm({ ...visitForm, tech_stack: next.join(', ') });
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                active
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-stone-50 dark:bg-stone-950 border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+              }`}
+            >
+              + {tech}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+        <label className="flex items-center gap-2.5 text-sm py-2">
+          <input
+            type="checkbox"
+            checked={visitForm.cv_handed}
+            onChange={(e) => setVisitForm({ ...visitForm, cv_handed: e.target.checked })}
+            className="w-5 h-5 rounded"
+          />
+          <span>تم تسليم السيرة الذاتية ورقياً</span>
+        </label>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs text-stone-500">تاريخ المتابعة القادمة</label>
+            <div className="flex gap-1">
+              {[
+                { label: '+1ي', days: 1 },
+                { label: '+3ي', days: 3 },
+                { label: '+أسبوع', days: 7 },
+                { label: '+أسبوعين', days: 14 },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => {
+                    const riyadhMs = Date.now() + 3 * 3600 * 1000 + chip.days * 86400 * 1000;
+                    const d = new Date(riyadhMs).toISOString().slice(0, 10);
+                    setVisitForm({ ...visitForm, follow_up_date: d });
+                  }}
+                  className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            type="date"
+            value={visitForm.follow_up_date}
+            onChange={(e) => setVisitForm({ ...visitForm, follow_up_date: e.target.value })}
+            className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+          />
+        </div>
+      </div>
+
+      <textarea
+        rows={3}
+        placeholder="ملاحظات الزيارة..."
+        value={visitForm.notes}
+        onChange={(e) => setVisitForm({ ...visitForm, notes: e.target.value })}
+        className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+      />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
+          <Camera className="w-4 h-4 text-teal-700" />
+          <span>إضافة صورة (تُضغط تلقائياً &lt; 200KB)</span>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPhotoUpload(f);
+            }}
+            className="hidden"
+          />
+        </label>
+        {visitForm.photo_data && (
+          <div className="flex items-center gap-2">
+            <img src={visitForm.photo_data} alt="معاينة" className="h-12 w-12 rounded-lg object-cover border dark:border-stone-700" />
+            <button type="button" onClick={() => setVisitForm({ ...visitForm, photo_data: '' })} className="text-xs text-red-600">
+              إزالة
+            </button>
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        disabled={actionBusy}
+        onClick={onLogVisit}
+        className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
+      >
+        {actionBusy ? 'جارٍ الحفظ...' : 'حفظ الزيارة'}
+      </button>
+    </div>
+  );
+}
