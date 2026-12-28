@@ -150,6 +150,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const [infoForm, setInfoForm] = useState({ specialty: '', address: '', notes: '' });
   const [infoDirty, setInfoDirty] = useState(false);
   const [infoSaving, setInfoSaving] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   // Call form (draft preserved offline)
   const [callForm, setCallForm] = useState(() =>
@@ -341,6 +342,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   };
 
   const handleAddContact = async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/contacts`, {
         method: 'POST',
@@ -357,6 +360,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'فشل إضافة جهة الاتصال');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -372,12 +377,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   };
 
   const handleLogCall = async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
     const loggedOutcome = callForm.outcome;
+    // Convert naive datetime-local (Riyadh UTC+3) to proper UTC ISO string so /today never drifts 3h
+    let appointmentIso = callForm.appointment_at;
+    if (appointmentIso && !appointmentIso.endsWith('Z') && !/[+-]\d{2}:\d{2}$/.test(appointmentIso)) {
+      const parsed = new Date(`${appointmentIso}:00+03:00`);
+      if (!Number.isNaN(parsed.getTime())) appointmentIso = parsed.toISOString();
+    }
     try {
       const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/calls`, {
         method: 'POST',
         offlineLabel: 'تسجيل مكالمة',
-        body: JSON.stringify(callForm),
+        body: JSON.stringify({ ...callForm, appointment_at: appointmentIso }),
       });
       clearDraft(`call:${companyId}`);
       setCallForm({
@@ -407,6 +420,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'فشل تسجيل المكالمة');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -420,6 +435,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   };
 
   const handleLogVisit = async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
     try {
       const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/visits`, {
         method: 'POST',
@@ -446,6 +463,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'فشل تسجيل الزيارة');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -532,7 +551,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         <button type="button" onClick={onBack} className="touch-target inline-flex items-center gap-1.5 text-sm text-teal-700">
           <ArrowRight className="w-4 h-4" /> العودة للشركات
         </button>
-        <div className="p-4 rounded-2xl bg-red-50 text-red-700 text-sm">{error || 'الشركة غير موجودة'}</div>
+        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">{error || 'الشركة غير موجودة'}</div>
       </div>
     );
   }
@@ -1398,10 +1417,11 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
             <button
               type="button"
+              disabled={actionBusy}
               onClick={handleLogCall}
-              className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm"
+              className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
             >
-              حفظ المكالمة
+              {actionBusy ? 'جارٍ الحفظ...' : 'حفظ المكالمة'}
             </button>
           </div>
         </div>
@@ -1459,9 +1479,14 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                   key={tech}
                   type="button"
                   onClick={() => {
-                    const cur = visitForm.tech_stack.trim();
-                    if (active) return;
-                    setVisitForm({ ...visitForm, tech_stack: cur ? `${cur}, ${tech}` : tech });
+                    const list = visitForm.tech_stack
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const next = active
+                      ? list.filter((s) => s.toLowerCase() !== tech.toLowerCase())
+                      : [...list, tech];
+                    setVisitForm({ ...visitForm, tech_stack: next.join(', ') });
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] border ${
                     active
@@ -1499,7 +1524,8 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                       key={chip.label}
                       type="button"
                       onClick={() => {
-                        const d = new Date(Date.now() + chip.days * 86400 * 1000).toISOString().slice(0, 10);
+                        const riyadhMs = Date.now() + 3 * 3600 * 1000 + chip.days * 86400 * 1000;
+                        const d = new Date(riyadhMs).toISOString().slice(0, 10);
                         setVisitForm({ ...visitForm, follow_up_date: d });
                       }}
                       className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
@@ -1533,7 +1559,6 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               <input
                 type="file"
                 accept="image/*"
-                capture="environment"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) handlePhotoUpload(f);
@@ -1553,10 +1578,11 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
 
           <button
             type="button"
+            disabled={actionBusy}
             onClick={handleLogVisit}
-            className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-medium text-sm"
+            className="w-full touch-target rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-medium text-sm"
           >
-            حفظ الزيارة
+            {actionBusy ? 'جارٍ الحفظ...' : 'حفظ الزيارة'}
           </button>
         </div>
       )}
@@ -1624,7 +1650,10 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={actionBusy}
                 onClick={async () => {
+                  if (actionBusy) return;
+                  setActionBusy(true);
                   try {
                     const payload = {
                       ...ivForm,
@@ -1652,10 +1681,12 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                     });
                     await loadAll();
                   } catch (err) {
-                    showToast(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
+                    toastError(err instanceof Error ? err.message : 'فشل حفظ المقابلة');
+                  } finally {
+                    setActionBusy(false);
                   }
                 }}
-                className="flex-1 touch-target rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-medium text-sm"
+                className="flex-1 touch-target rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-medium text-sm"
               >
                 {editingInterviewId ? 'تحديث المقابلة' : 'حفظ المقابلة'}
               </button>

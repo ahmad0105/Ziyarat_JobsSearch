@@ -37,7 +37,7 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -80,14 +80,14 @@ export function SettingsPage() {
         }),
       });
       if (isQueuedResult(res)) {
-        setMsg('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال');
+        setMsg({ text: 'تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', kind: 'success' });
         setTimeout(() => setMsg(null), 4000);
       } else {
-        setMsg('تم حفظ الإعدادات بنجاح ✓');
+        setMsg({ text: 'تم حفظ الإعدادات بنجاح ✓', kind: 'success' });
         setTimeout(() => setMsg(null), 2500);
       }
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'فشل الحفظ');
+      setMsg({ text: err instanceof Error ? err.message : 'فشل الحفظ', kind: 'error' });
     } finally {
       setSaving(false);
     }
@@ -134,16 +134,47 @@ export function SettingsPage() {
       return;
     }
     try {
-      const json = JSON.parse(await file.text());
-      const res = await apiFetch<{ restored: Record<string, number> }>('/api/backup/import', {
-        method: 'POST',
-        body: JSON.stringify(json),
-      });
-      setMsg(`تمت الاستعادة بنجاح: ${res.restored.companies} شركة، ${res.restored.contacts} جهة اتصال.`);
-      toastSuccess(`تمت الاستعادة: ${res.restored.companies} شركة`);
+      const json = JSON.parse(await file.text()) as { data?: Record<string, Record<string, unknown>[]> };
+      const data = json?.data;
+      if (!data) throw new Error('ملف النسخة الاحتياطية غير صالح');
+
+      // Chunk restore in FK-safe order (<=25 rows/request so Workers never hits the 50-subrequest limit)
+      const order = [
+        'companies',
+        'company_contacts',
+        'calls',
+        'visits',
+        'interviews',
+        'templates',
+        'messages',
+        'cv_views',
+        'settings',
+        'api_usage',
+      ] as const;
+      const totals: Record<string, number> = {};
+      const CHUNK = 25;
+      for (const table of order) {
+        const rows = Array.isArray(data[table]) ? data[table] : [];
+        if (rows.length === 0) continue;
+        for (let i = 0; i < rows.length; i += CHUNK) {
+          const slice = rows.slice(i, i + CHUNK);
+          setMsg({
+            text: `جارٍ استعادة ${table}: ${Math.min(i + slice.length, rows.length)} / ${rows.length}...`,
+            kind: 'success',
+          });
+          await apiFetch('/api/backup/import', {
+            method: 'POST',
+            body: JSON.stringify({ data: { [table]: slice } }),
+          });
+        }
+        totals[table] = rows.length;
+      }
+      const doneMsg = `تمت الاستعادة بنجاح: ${totals.companies ?? 0} شركة، ${totals.company_contacts ?? 0} جهة اتصال، ${totals.visits ?? 0} زيارة، ${totals.interviews ?? 0} مقابلة.`;
+      setMsg({ text: doneMsg, kind: 'success' });
+      toastSuccess(`تمت الاستعادة: ${totals.companies ?? 0} شركة`);
     } catch (err) {
       const errText = err instanceof Error ? err.message : 'فشل استيراد النسخة الاحتياطية';
-      setMsg(errText);
+      setMsg({ text: errText, kind: 'error' });
       toastError(errText);
     }
   };
@@ -175,8 +206,14 @@ export function SettingsPage() {
       )}
 
       {msg && (
-        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-sm">
-          {msg}
+        <div
+          className={`p-3 rounded-xl border text-sm ${
+            msg.kind === 'error'
+              ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+              : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+          }`}
+        >
+          {msg.text}
         </div>
       )}
 
@@ -341,7 +378,7 @@ export function SettingsPage() {
             type="button"
             onClick={() => {
               navigator.clipboard.writeText(bookmarkletCode);
-              setMsg('تم نسخ كود الـ Bookmarklet ✓');
+              setMsg({ text: 'تم نسخ كود الـ Bookmarklet ✓', kind: 'success' });
               setTimeout(() => setMsg(null), 2500);
             }}
             className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1"

@@ -66,7 +66,7 @@ companiesRouter.get('/map-pins', async (c) => {
        FROM companies c
        WHERE c.company_class IN ('A', 'B')
          AND c.lat IS NOT NULL AND c.lng IS NOT NULL
-         AND (c.coords_source != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)
+         AND (COALESCE(c.coords_source, '') != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)
        ORDER BY CASE c.company_class WHEN 'A' THEN 0 ELSE 1 END, c.updated_at DESC
        LIMIT 1000`
     )
@@ -102,12 +102,18 @@ companiesRouter.post('/import-preview', async (c) => {
   });
 });
 
-// --- Undo Import Batch ---
+// --- Undo Import Batch (safe: never deletes companies with logged activity!) ---
 companiesRouter.delete('/import-batch/:batchId', async (c) => {
   const batchId = c.req.param('batchId');
   if (!batchId || batchId.length < 4) return c.json({ error: 'معرف الدفعة غير صالح' }, 400);
   const res = await c.env.DB.prepare(
-    `DELETE FROM companies WHERE import_batch_id = ? AND edited_fields = '[]'`
+    `DELETE FROM companies
+     WHERE import_batch_id = ?
+       AND edited_fields = '[]'
+       AND NOT EXISTS (SELECT 1 FROM calls cl WHERE cl.company_id = companies.id)
+       AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.company_id = companies.id)
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.company_id = companies.id)
+       AND NOT EXISTS (SELECT 1 FROM interviews iv WHERE iv.company_id = companies.id)`
   )
     .bind(batchId)
     .run();
@@ -154,6 +160,7 @@ companiesRouter.get('/', async (c) => {
   const hasEmail = c.req.query('has_email') ?? '';
   const phoneType = c.req.query('phone_type')?.trim() ?? '';
   const lastContact = c.req.query('last_contact')?.trim() ?? '';
+  const missingFollowUp = c.req.query('missing_followup') ?? '';
   const sort = c.req.query('sort')?.trim() ?? 'default';
   const latParam = c.req.query('lat');
   const lngParam = c.req.query('lng');
@@ -250,6 +257,11 @@ companiesRouter.get('/', async (c) => {
     where.push(`(c.last_contact_at IS NULL OR c.last_contact_at < ?)`);
     params.push(cutoff);
   }
+  if (missingFollowUp === '1') {
+    where.push(
+      `c.pipeline_status IN ('called', 'visited', 'follow_up') AND (c.next_follow_up_at IS NULL OR TRIM(c.next_follow_up_at) = '')`
+    );
+  }
 
   const userLat = latParam ? Number.parseFloat(latParam) : null;
   const userLng = lngParam ? Number.parseFloat(lngParam) : null;
@@ -262,7 +274,7 @@ companiesRouter.get('/', async (c) => {
     const dLng = maxKm / (111.0 * Math.cos((userLat * Math.PI) / 180));
     where.push(
       `c.lat IS NOT NULL AND c.lng IS NOT NULL AND c.lat BETWEEN ? AND ? AND c.lng BETWEEN ? AND ?` +
-      ` AND (c.coords_source != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)`
+      ` AND (COALESCE(c.coords_source, '') != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)`
     );
     params.push(userLat - dLat, userLat + dLat, userLng - dLng, userLng + dLng, nowIso());
   }
@@ -675,7 +687,7 @@ companiesRouter.post('/import-chunk', async (c) => {
       inserted++;
     }
 
-    // Contacts (INSERT OR IGNORE so we never clobber user-edited contact owner/consent)
+    // Contacts (INSERT OR IGNORE so we never clobber user-edited contact owner/consent, and never duplicate is_primary)
     const phones = splitMulti(r.phones)
       .map((p) => normalizeSaudiPhone(p))
       .filter((p): p is string => Boolean(p));
@@ -687,9 +699,13 @@ companiesRouter.post('/import-chunk', async (c) => {
             `INSERT OR IGNORE INTO company_contacts (
               id, company_id, contact_type, value, phone_type, is_primary,
               source_type, source_url, fetched_at, created_at, updated_at
-            ) VALUES (?, ?, 'phone', ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (
+              ?, ?, 'phone', ?, ?,
+              CASE WHEN ? = 1 AND NOT EXISTS (SELECT 1 FROM company_contacts WHERE company_id = ? AND contact_type = 'phone' AND is_primary = 1) THEN 1 ELSE 0 END,
+              ?, ?, ?, ?, ?
+            )`
           )
-          .bind(crypto.randomUUID(), companyId, ph, classifySaudiPhone(ph), i === 0 ? 1 : 0, sourceType, sourceUrl, fetchedAt, now, now)
+          .bind(crypto.randomUUID(), companyId, ph, classifySaudiPhone(ph), i === 0 ? 1 : 0, companyId, sourceType, sourceUrl, fetchedAt, now, now)
       );
     }
 
@@ -703,9 +719,13 @@ companiesRouter.post('/import-chunk', async (c) => {
             `INSERT OR IGNORE INTO company_contacts (
               id, company_id, contact_type, value, phone_type, is_primary,
               source_type, source_url, fetched_at, created_at, updated_at
-            ) VALUES (?, ?, 'email', ?, NULL, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (
+              ?, ?, 'email', ?, NULL,
+              CASE WHEN ? = 1 AND NOT EXISTS (SELECT 1 FROM company_contacts WHERE company_id = ? AND contact_type = 'email' AND is_primary = 1) THEN 1 ELSE 0 END,
+              ?, ?, ?, ?, ?
+            )`
           )
-          .bind(crypto.randomUUID(), companyId, emails[i], i === 0 ? 1 : 0, sourceType, sourceUrl, fetchedAt, now, now)
+          .bind(crypto.randomUUID(), companyId, emails[i], i === 0 ? 1 : 0, companyId, sourceType, sourceUrl, fetchedAt, now, now)
       );
     }
   }

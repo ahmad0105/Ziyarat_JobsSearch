@@ -313,7 +313,7 @@ assetsRouter.get('/backup/export', async (c) => {
     ? `SELECT * FROM visits`
     : `SELECT id, company_id, contact_id, outcome, met_person, met_role, tech_stack, cv_handed, notes, NULL as photo_data, follow_up_date, visited_at, created_at FROM visits`;
 
-  const [companies, contacts, calls, visits, interviews, templates, messages, settings, apiUsage] = await db.batch([
+  const [companies, contacts, calls, visits, interviews, templates, messages, cvViews, settings, apiUsage] = await db.batch([
     db.prepare(`SELECT * FROM companies`),
     db.prepare(`SELECT * FROM company_contacts`),
     db.prepare(`SELECT * FROM calls`),
@@ -321,12 +321,13 @@ assetsRouter.get('/backup/export', async (c) => {
     db.prepare(`SELECT * FROM interviews`),
     db.prepare(`SELECT * FROM templates`),
     db.prepare(`SELECT * FROM messages`),
+    db.prepare(`SELECT * FROM cv_views`),
     db.prepare(`SELECT * FROM settings`),
     db.prepare(`SELECT * FROM api_usage`),
   ]);
 
   return c.json({
-    version: 2,
+    version: 3,
     exported_at: nowIso(),
     include_photos: includePhotos,
     data: {
@@ -337,6 +338,7 @@ assetsRouter.get('/backup/export', async (c) => {
       interviews: interviews.results,
       templates: templates.results,
       messages: messages.results,
+      cv_views: cvViews.results,
       settings: settings.results,
       api_usage: apiUsage.results,
     },
@@ -356,6 +358,7 @@ assetsRouter.post('/backup/import', async (c) => {
     interviews = [],
     templates = [],
     messages = [],
+    cv_views = [],
     settings = [],
     api_usage = [],
   } = payload.data;
@@ -366,12 +369,12 @@ assetsRouter.post('/backup/import', async (c) => {
     }
   };
 
-  // Upsert companies
+  // Safe UPSERT companies (never DELETE+INSERT so child CASCADE rows & cv_views stay intact!)
   await runInBatches(
     companies.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO companies (
+          `INSERT INTO companies (
             id, name_ar, name_en, name_display, name_normalized, category, specialty,
             company_class, class_override, filter_reason, cr_number, district, address,
             lat, lng, coords_source, coords_expires_at, website, domain, has_developers,
@@ -382,7 +385,59 @@ assetsRouter.post('/backup/import', async (c) => {
             import_batch_id, do_not_contact, confidence, low_confidence, notes,
             last_contact_at, next_follow_up_at, source_type, source_url, source_id,
             fetched_at, last_verified, edited_fields, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            name_ar = excluded.name_ar,
+            name_en = excluded.name_en,
+            name_display = excluded.name_display,
+            name_normalized = excluded.name_normalized,
+            category = excluded.category,
+            specialty = excluded.specialty,
+            company_class = excluded.company_class,
+            class_override = excluded.class_override,
+            filter_reason = excluded.filter_reason,
+            cr_number = excluded.cr_number,
+            district = excluded.district,
+            address = excluded.address,
+            lat = excluded.lat,
+            lng = excluded.lng,
+            coords_source = excluded.coords_source,
+            coords_expires_at = excluded.coords_expires_at,
+            website = excluded.website,
+            domain = excluded.domain,
+            has_developers = excluded.has_developers,
+            place_id = excluded.place_id,
+            pipeline_status = excluded.pipeline_status,
+            hiring_stage = excluded.hiring_stage,
+            access_type = excluded.access_type,
+            work_hours = excluded.work_hours,
+            careers_url = excluded.careers_url,
+            application_url = excluded.application_url,
+            referred_by = excluded.referred_by,
+            detected_tech_stack = excluded.detected_tech_stack,
+            hiring_signal = excluded.hiring_signal,
+            hub_building = excluded.hub_building,
+            fit_score = excluded.fit_score,
+            score_reason = excluded.score_reason,
+            ats_platform = excluded.ats_platform,
+            linkedin_url = excluded.linkedin_url,
+            whatsapp_url = excluded.whatsapp_url,
+            has_mobile_app = excluded.has_mobile_app,
+            engineering_proof = excluded.engineering_proof,
+            import_batch_id = excluded.import_batch_id,
+            do_not_contact = excluded.do_not_contact,
+            confidence = excluded.confidence,
+            low_confidence = excluded.low_confidence,
+            notes = excluded.notes,
+            last_contact_at = excluded.last_contact_at,
+            next_follow_up_at = excluded.next_follow_up_at,
+            source_type = excluded.source_type,
+            source_url = excluded.source_url,
+            source_id = excluded.source_id,
+            fetched_at = excluded.fetched_at,
+            last_verified = excluded.last_verified,
+            edited_fields = excluded.edited_fields,
+            updated_at = excluded.updated_at`
         )
         .bind(
           r.id, r.name_ar, r.name_en, r.name_display, r.name_normalized, r.category, r.specialty,
@@ -404,16 +459,31 @@ assetsRouter.post('/backup/import', async (c) => {
     company_contacts.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO company_contacts (
+          `INSERT INTO company_contacts (
             id, company_id, contact_type, value, phone_type, owner_name, owner_role,
-            is_primary, whatsapp_consent, whatsapp_consent_at, source_type, source_url,
+            linkedin_url, is_primary, whatsapp_consent, whatsapp_consent_at, source_type, source_url,
             fetched_at, last_verified, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            contact_type = excluded.contact_type,
+            value = excluded.value,
+            phone_type = excluded.phone_type,
+            owner_name = excluded.owner_name,
+            owner_role = excluded.owner_role,
+            linkedin_url = COALESCE(excluded.linkedin_url, company_contacts.linkedin_url),
+            is_primary = excluded.is_primary,
+            whatsapp_consent = excluded.whatsapp_consent,
+            whatsapp_consent_at = excluded.whatsapp_consent_at,
+            source_type = excluded.source_type,
+            source_url = excluded.source_url,
+            fetched_at = excluded.fetched_at,
+            last_verified = excluded.last_verified,
+            updated_at = excluded.updated_at`
         )
         .bind(
           r.id, r.company_id, r.contact_type, r.value, r.phone_type, r.owner_name, r.owner_role,
-          r.is_primary ?? 0, r.whatsapp_consent ?? 0, r.whatsapp_consent_at, r.source_type, r.source_url,
-          r.fetched_at, r.last_verified, r.created_at, r.updated_at
+          r.linkedin_url ?? null, r.is_primary ?? 0, r.whatsapp_consent ?? 0, r.whatsapp_consent_at,
+          r.source_type, r.source_url, r.fetched_at, r.last_verified, r.created_at, r.updated_at
         )
     )
   );
@@ -422,10 +492,20 @@ assetsRouter.post('/backup/import', async (c) => {
     calls.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO calls (
+          `INSERT INTO calls (
             id, company_id, contact_id, outcome, contact_person, contact_role,
             appointment_at, whatsapp_consent, whatsapp_consent_at, notes, called_at, created_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            contact_id = excluded.contact_id,
+            outcome = excluded.outcome,
+            contact_person = excluded.contact_person,
+            contact_role = excluded.contact_role,
+            appointment_at = excluded.appointment_at,
+            whatsapp_consent = excluded.whatsapp_consent,
+            whatsapp_consent_at = excluded.whatsapp_consent_at,
+            notes = excluded.notes,
+            called_at = excluded.called_at`
         )
         .bind(
           r.id, r.company_id, r.contact_id, r.outcome, r.contact_person, r.contact_role,
@@ -438,14 +518,25 @@ assetsRouter.post('/backup/import', async (c) => {
     visits.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO visits (
+          `INSERT INTO visits (
             id, company_id, contact_id, outcome, met_person, met_role, tech_stack,
             cv_handed, notes, photo_data, follow_up_date, visited_at, created_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            contact_id = excluded.contact_id,
+            outcome = excluded.outcome,
+            met_person = excluded.met_person,
+            met_role = excluded.met_role,
+            tech_stack = excluded.tech_stack,
+            cv_handed = excluded.cv_handed,
+            notes = excluded.notes,
+            photo_data = COALESCE(excluded.photo_data, visits.photo_data),
+            follow_up_date = excluded.follow_up_date,
+            visited_at = excluded.visited_at`
         )
         .bind(
           r.id, r.company_id, r.contact_id ?? null, r.outcome, r.met_person, r.met_role, r.tech_stack,
-          r.cv_handed ?? 0, r.notes, r.photo_data, r.follow_up_date, r.visited_at, r.created_at
+          r.cv_handed ?? 0, r.notes, r.photo_data ?? null, r.follow_up_date, r.visited_at, r.created_at
         )
     )
   );
@@ -454,10 +545,21 @@ assetsRouter.post('/backup/import', async (c) => {
     interviews.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO interviews (
+          `INSERT INTO interviews (
             id, company_id, stage, scheduled_at, meeting_url, location,
             interviewers, salary_range, outcome, feedback, notes, created_at, updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            stage = excluded.stage,
+            scheduled_at = excluded.scheduled_at,
+            meeting_url = excluded.meeting_url,
+            location = excluded.location,
+            interviewers = excluded.interviewers,
+            salary_range = excluded.salary_range,
+            outcome = excluded.outcome,
+            feedback = excluded.feedback,
+            notes = excluded.notes,
+            updated_at = excluded.updated_at`
         )
         .bind(
           r.id, r.company_id, r.stage ?? 'hr', r.scheduled_at, r.meeting_url, r.location,
@@ -470,23 +572,44 @@ assetsRouter.post('/backup/import', async (c) => {
     templates.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO templates (id, stage, lang, activity, title, subject, body, updated_at)
-           VALUES (?,?,?,?,?,?,?,?)`
+          `INSERT INTO templates (id, stage, lang, activity, title, subject, body, updated_at)
+           VALUES (?,?,?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET
+             stage = excluded.stage,
+             lang = excluded.lang,
+             activity = excluded.activity,
+             title = excluded.title,
+             subject = excluded.subject,
+             body = excluded.body,
+             updated_at = excluded.updated_at`
         )
         .bind(r.id, r.stage, r.lang, r.activity, r.title, r.subject, r.body, r.updated_at)
     )
   );
 
-  const existingCvsRes = await db.prepare(`SELECT id FROM cvs`).all<{ id: string }>();
-  const existingCvIds = new Set(existingCvsRes.results.map((r) => r.id));
+  let existingCvIds = new Set<string>();
+  if (messages.length > 0 || cv_views.length > 0) {
+    const existingCvsRes = await db.prepare(`SELECT id FROM cvs`).all<{ id: string }>();
+    existingCvIds = new Set(existingCvsRes.results.map((r) => r.id));
+  }
 
   await runInBatches(
     messages.map((r) =>
       db
         .prepare(
-          `INSERT OR REPLACE INTO messages (
+          `INSERT INTO messages (
             id, company_id, contact_id, channel, recipient, template_id, cv_id, subject, body, consent_present, sent_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET
+            contact_id = excluded.contact_id,
+            channel = excluded.channel,
+            recipient = excluded.recipient,
+            template_id = excluded.template_id,
+            cv_id = COALESCE(excluded.cv_id, messages.cv_id),
+            subject = excluded.subject,
+            body = excluded.body,
+            consent_present = excluded.consent_present,
+            sent_at = excluded.sent_at`
         )
         .bind(
           r.id,
@@ -504,10 +627,28 @@ assetsRouter.post('/backup/import', async (c) => {
     )
   );
 
+  if (cv_views.length > 0) {
+    await runInBatches(
+      cv_views
+        .filter((r) => typeof r.cv_id === 'string' && existingCvIds.has(r.cv_id))
+        .map((r) =>
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO cv_views (id, cv_id, company_id, viewed_at, user_agent, is_bot)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .bind(r.id, r.cv_id, r.company_id ?? null, r.viewed_at, r.user_agent ?? null, r.is_bot ?? 0)
+        )
+    );
+  }
+
   await runInBatches(
     settings.map((r) =>
       db
-        .prepare(`INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?,?,?)`)
+        .prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        )
         .bind(r.key, r.value, r.updated_at)
     )
   );
@@ -515,7 +656,10 @@ assetsRouter.post('/backup/import', async (c) => {
   await runInBatches(
     api_usage.map((r) =>
       db
-        .prepare(`INSERT OR REPLACE INTO api_usage (day, sku, count) VALUES (?, ?, ?)`)
+        .prepare(
+          `INSERT INTO api_usage (day, sku, count) VALUES (?, ?, ?)
+           ON CONFLICT(day, sku) DO UPDATE SET count = excluded.count`
+        )
         .bind(r.day, r.sku, r.count ?? 0)
     )
   );
@@ -526,8 +670,10 @@ assetsRouter.post('/backup/import', async (c) => {
       contacts: company_contacts.length,
       calls: calls.length,
       visits: visits.length,
+      interviews: interviews.length,
       templates: templates.length,
       messages: messages.length,
+      cv_views: cv_views.length,
       api_usage: api_usage.length,
     },
   });

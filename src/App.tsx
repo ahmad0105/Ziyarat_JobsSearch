@@ -95,7 +95,7 @@ export default function App() {
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialRoute.companyId);
   const [openAddOnCompanies, setOpenAddOnCompanies] = useState(Boolean(initialRoute.quickAddText));
   const [quickAddText, setQuickAddText] = useState<string | null>(initialRoute.quickAddText);
-  const [initialCompanyFilter, setInitialCompanyFilter] = useState<{ status?: string; hiringStage?: string } | null>(
+  const [initialCompanyFilter, setInitialCompanyFilter] = useState<{ status?: string; hiringStage?: string; missingFollowUp?: boolean } | null>(
     initialRoute.initialStatus || initialRoute.initialHiringStage
       ? { status: initialRoute.initialStatus ?? undefined, hiringStage: initialRoute.initialHiringStage ?? undefined }
       : null
@@ -209,6 +209,7 @@ export default function App() {
     >
       {selectedCompanyId ? (
         <CompanyDetailPage
+          key={selectedCompanyId}
           companyId={selectedCompanyId}
           onBack={handleBackFromCompany}
         />
@@ -220,7 +221,11 @@ export default function App() {
               setOpenAddOnCompanies(opts);
             } else if (opts) {
               setOpenAddOnCompanies(Boolean(opts.openAdd));
-              setInitialCompanyFilter({ status: opts.status, hiringStage: opts.hiringStage });
+              setInitialCompanyFilter({
+                status: opts.status,
+                hiringStage: opts.hiringStage,
+                missingFollowUp: opts.missingFollowUp,
+              });
             }
             handleNavigate('companies');
           }}
@@ -245,7 +250,7 @@ export default function App() {
       ) : activeTab === 'templates' ? (
         <TemplatesPage />
       ) : activeTab === 'cv' ? (
-        <CvPage />
+        <CvPage onOpenCompany={handleOpenCompany} />
       ) : activeTab === 'settings' ? (
         <SettingsPage />
       ) : activeTab === 'map' ? (

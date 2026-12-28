@@ -210,6 +210,13 @@ activitiesRouter.post('/companies/:id/interviews', async (c) => {
 activitiesRouter.patch('/interviews/:interviewId', async (c) => {
   const interviewId = c.req.param('interviewId');
   const body = await c.req.json<Record<string, unknown>>();
+  const db = c.env.DB;
+  const existing = await db
+    .prepare(`SELECT id, company_id, stage, outcome FROM interviews WHERE id = ?`)
+    .bind(interviewId)
+    .first<{ id: string; company_id: string; stage: string; outcome: string }>();
+  if (!existing) return c.json({ error: 'المقابلة غير موجودة' }, 404);
+
   const now = nowIso();
   const updates: string[] = [];
   const params: unknown[] = [];
@@ -225,9 +232,27 @@ activitiesRouter.patch('/interviews/:interviewId', async (c) => {
   updates.push(`updated_at = ?`);
   params.push(now, interviewId);
 
-  await c.env.DB.prepare(`UPDATE interviews SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
-  const interview = await c.env.DB.prepare(`SELECT * FROM interviews WHERE id = ?`).bind(interviewId).first();
-  return c.json({ interview });
+  const nextStage = VALID_INTERVIEW_STAGES.has(String(body.stage)) ? String(body.stage) : existing.stage;
+  const nextOutcome = VALID_INTERVIEW_OUTCOMES.has(String(body.outcome)) ? String(body.outcome) : existing.outcome;
+  const nextHiringStage =
+    nextOutcome === 'offer' || nextStage === 'offer'
+      ? 'offer'
+      : nextOutcome === 'rejected'
+        ? 'rejected'
+        : nextOutcome === 'cancelled'
+          ? 'dormant'
+          : nextStage === 'live_coding'
+            ? 'tech_test'
+            : 'interview';
+
+  await db.batch([
+    db.prepare(`UPDATE interviews SET ${updates.join(', ')} WHERE id = ?`).bind(...params),
+    db
+      .prepare(`UPDATE companies SET hiring_stage = ?, updated_at = ? WHERE id = ?`)
+      .bind(nextHiringStage, now, existing.company_id),
+  ]);
+  const interview = await db.prepare(`SELECT * FROM interviews WHERE id = ?`).bind(interviewId).first();
+  return c.json({ interview, hiring_stage: nextHiringStage });
 });
 
 activitiesRouter.delete('/interviews/:interviewId', async (c) => {
@@ -285,11 +310,15 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
         `UPDATE companies SET
           pipeline_status = ?,
           last_contact_at = ?,
-          next_follow_up_at = COALESCE(?, next_follow_up_at),
+          next_follow_up_at = CASE
+            WHEN ? IS NOT NULL THEN ?
+            WHEN next_follow_up_at IS NOT NULL AND next_follow_up_at <= ? THEN NULL
+            ELSE next_follow_up_at
+          END,
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, calledAt, appointmentAt, now, companyId),
+      .bind(nextStatus, calledAt, appointmentAt, appointmentAt, now, now, companyId),
   ];
 
   if (contactId && (waConsent || contactPerson || contactRole)) {
@@ -364,11 +393,15 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
         `UPDATE companies SET
           pipeline_status = ?,
           last_contact_at = ?,
-          next_follow_up_at = COALESCE(?, next_follow_up_at),
+          next_follow_up_at = CASE
+            WHEN ? IS NOT NULL THEN ?
+            WHEN next_follow_up_at IS NOT NULL AND next_follow_up_at <= ? THEN NULL
+            ELSE next_follow_up_at
+          END,
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, visitedAt, followUpDate, now, companyId),
+      .bind(nextStatus, visitedAt, followUpDate, followUpDate, now, now, companyId),
   ]);
 
   return c.json({ id, pipeline_status: nextStatus }, 201);
@@ -424,7 +457,13 @@ activitiesRouter.post('/companies/:id/messages', async (c) => {
         now
       ),
     db
-      .prepare(`UPDATE companies SET last_contact_at = ?, updated_at = ? WHERE id = ?`)
+      .prepare(
+        `UPDATE companies SET
+          pipeline_status = CASE WHEN pipeline_status = 'new' THEN 'follow_up' ELSE pipeline_status END,
+          last_contact_at = ?,
+          updated_at = ?
+         WHERE id = ?`
+      )
       .bind(now, now, companyId),
   ]);
 

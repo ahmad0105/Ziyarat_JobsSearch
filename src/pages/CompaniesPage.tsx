@@ -38,7 +38,7 @@ interface CompaniesPageProps {
   onOpenCompany: (id: string) => void;
   initialOpenAdd?: boolean;
   initialQuickAddText?: string | null;
-  initialFilter?: { status?: string; hiringStage?: string } | null;
+  initialFilter?: { status?: string; hiringStage?: string; missingFollowUp?: boolean } | null;
   onConsumedOpenAdd?: () => void;
   onConsumedFilter?: () => void;
 }
@@ -109,8 +109,9 @@ export function CompaniesPage({
   const [hasEmail, setHasEmail] = useState(initialSaved.hasEmail ?? '');
   const [phoneType, setPhoneType] = useState<'' | PhoneType>(initialSaved.phoneType ?? '');
   const [lastContact, setLastContact] = useState(initialSaved.lastContact ?? '');
+  const [missingFollowUp, setMissingFollowUp] = useState(Boolean(initialFilter?.missingFollowUp));
   const [sort, setSort] = useState(initialSaved.sort ?? 'default');
-  const [showFilters, setShowFilters] = useState(Boolean(initialFilter?.status || initialFilter?.hiringStage));
+  const [showFilters, setShowFilters] = useState(Boolean(initialFilter?.status || initialFilter?.hiringStage || initialFilter?.missingFollowUp));
 
   // Geolocation (Nearest to me)
   const [geo, setGeo] = useState<{ lat: number; lng: number; maxKm: number } | null>(null);
@@ -178,6 +179,7 @@ export function CompaniesPage({
     if (initialFilter) {
       if (initialFilter.status !== undefined) setStatus(initialFilter.status);
       if (initialFilter.hiringStage !== undefined) setHiringStage(initialFilter.hiringStage);
+      setMissingFollowUp(Boolean(initialFilter.missingFollowUp));
       setShowFilters(true);
       onConsumedFilter?.();
     }
@@ -219,6 +221,7 @@ export function CompaniesPage({
       if (hasEmail) sp.set('has_email', hasEmail);
       if (phoneType) sp.set('phone_type', phoneType);
       if (lastContact) sp.set('last_contact', lastContact);
+      if (missingFollowUp) sp.set('missing_followup', '1');
       if (geo) {
         sp.set('lat', String(geo.lat));
         sp.set('lng', String(geo.lng));
@@ -247,7 +250,7 @@ export function CompaniesPage({
     }, 180);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, sort, geo]);
+  }, [q, cls, status, hiringStage, accessType, hiringSignal, district, hasDev, hasPhone, hasEmail, phoneType, lastContact, missingFollowUp, sort, geo]);
 
   useEffect(() => {
     if (viewMode !== 'pipeline') return;
@@ -528,6 +531,22 @@ export function CompaniesPage({
           </button>
         </div>
       </div>
+
+      {/* Missing Follow-up Chip */}
+      {missingFollowUp && (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-medium">
+            تصفية: شركات نشطة بدون تاريخ متابعة
+          </span>
+          <button
+            type="button"
+            onClick={() => setMissingFollowUp(false)}
+            className="text-stone-500 underline"
+          >
+            إزالة
+          </button>
+        </div>
+      )}
 
       {/* Search + Nearest Me + Filter Toggle */}
       <div className="flex flex-col sm:flex-row gap-2">
@@ -989,9 +1008,9 @@ export function CompaniesPage({
                   )}
                 </button>
 
-                {/* Quick 1-tap actions */}
+                {/* Quick 1-tap actions (respect do_not_contact flag!) */}
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {comp.primary_phone && comp.primary_phone_type === 'mobile' && (
+                  {comp.do_not_contact !== 1 && comp.primary_phone && comp.primary_phone_type === 'mobile' && (
                     <a
                       href={`https://wa.me/${comp.primary_phone.replace(/\D/g, '')}`}
                       target="_blank"
@@ -1002,7 +1021,7 @@ export function CompaniesPage({
                       <MessageCircle className="w-4 h-4" />
                     </a>
                   )}
-                  {comp.primary_phone && (
+                  {comp.do_not_contact !== 1 && comp.primary_phone && (
                     <a
                       href={`tel:${comp.primary_phone}`}
                       aria-label="اتصال"
@@ -1052,13 +1071,16 @@ export function CompaniesPage({
         </div>
       )}
 
-      {/* Pagination */}
-      {totalPages > 1 && (
+      {/* Pagination (hidden in Kanban view) */}
+      {viewMode !== 'pipeline' && totalPages > 1 && (
         <div className="flex items-center justify-between pt-2">
           <button
             type="button"
             disabled={page <= 1}
-            onClick={() => fetchList(page - 1)}
+            onClick={() => {
+              fetchList(page - 1);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 disabled:opacity-40 text-sm inline-flex items-center gap-1"
           >
             <ChevronRight className="w-4 h-4" />
@@ -1068,7 +1090,10 @@ export function CompaniesPage({
           <button
             type="button"
             disabled={page >= totalPages}
-            onClick={() => fetchList(page + 1)}
+            onClick={() => {
+              fetchList(page + 1);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 disabled:opacity-40 text-sm inline-flex items-center gap-1"
           >
             <span>التالي</span>

@@ -988,16 +988,29 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
-  // 2. Exact domain
+  const SHARED_HOSTS = new Set([
+    'linkedin.com', 'facebook.com', 'instagram.com', 'twitter.com', 'x.com',
+    'youtube.com', 'tiktok.com', 'google.com', 'maps.google.com', 'goo.gl',
+    'github.com', 'gitlab.com', 'linktr.ee', 'wa.me', 'api.whatsapp.com',
+    'notion.so', 'notion.site', 'medium.com', 'behance.net', 'dribbble.com',
+    'apple.com', 'apps.apple.com', 'play.google.com', 't.me', 'bit.ly',
+  ]);
+  const isSharedHost = (dom: string) => {
+    const clean = dom.replace(/^www\./, '').toLowerCase();
+    return SHARED_HOSTS.has(clean) || Array.from(SHARED_HOSTS).some((h) => clean.endsWith(`.${h}`));
+  };
+
+  // 2. Exact domain (skip shared social/link-tree hosts)
   const byDomain = new Map<string, DedupCompanyRow[]>();
   for (const co of companies) {
     const dom = co.domain?.trim().toLowerCase();
-    if (!dom) continue;
+    if (!dom || isSharedHost(dom)) continue;
     const list = byDomain.get(dom) ?? [];
     list.push(co);
     byDomain.set(dom, list);
   }
   for (const [dom, group] of byDomain.entries()) {
+    if (group.length >= 5) continue;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
         addPair(group[i], group[j], 'domain', dom);
@@ -1005,7 +1018,7 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
-  // 3. Normalized phone
+  // 3. Normalized phone (ignore high-fanout garbage numbers shared by >= 5 companies)
   const byPhone = new Map<string, DedupCompanyRow[]>();
   for (const row of allContacts) {
     if (row.contact_type !== 'phone') continue;
@@ -1018,6 +1031,7 @@ phase3Router.get('/dedup/candidates', async (c) => {
     byPhone.set(norm, list);
   }
   for (const [phone, group] of byPhone.entries()) {
+    if (group.length >= 5) continue;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
         addPair(group[i], group[j], 'phone', phone);

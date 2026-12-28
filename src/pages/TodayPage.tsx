@@ -20,6 +20,8 @@ import {
   Video,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useToast } from '../components/ToastConfirm';
 import { downloadIcsEvent } from '../lib/ics';
 import {
   ACCESS_TYPE_LABELS,
@@ -98,7 +100,7 @@ interface TodayData {
 
 interface TodayPageProps {
   onOpenCompany: (id: string) => void;
-  onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string }) => void;
+  onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string; missingFollowUp?: boolean }) => void;
   onStartTour?: () => void;
   onNavigateTab?: (tab: 'settings' | 'cv' | 'templates' | 'companies') => void;
 }
@@ -110,6 +112,7 @@ interface ReadinessState {
 }
 
 export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigateTab }: TodayPageProps) {
+  const { toastSuccess } = useToast();
   const [data, setData] = useState<TodayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,11 +151,21 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
   const handleSnooze = async (companyId: string, opts: { days?: number; clear?: boolean }) => {
     setBusyId(companyId);
     try {
-      await apiFetch(`/api/companies/${companyId}/snooze`, {
+      const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
         method: 'POST',
+        offlineLabel: opts.clear ? 'إكمال متابعة' : 'تأجيل متابعة',
         body: JSON.stringify(opts),
       });
-      await load();
+      if (isQueuedResult(res)) {
+        toastSuccess('تم حفظ التأجيل في طابور الأوفلاين ✓');
+        setData((prev) =>
+          prev
+            ? { ...prev, dueFollowUps: prev.dueFollowUps.filter((f) => f.id !== companyId) }
+            : prev
+        );
+      } else {
+        await load();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحديث المتابعة');
     } finally {
@@ -261,7 +274,7 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
           {(data?.missingNextAction ?? 0) > 0 && (
             <button
               type="button"
-              onClick={() => onGoCompanies({ status: 'visited' })}
+              onClick={() => onGoCompanies({ missingFollowUp: true })}
               className="text-xs px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 hover:opacity-90"
             >
               <AlertCircle className="w-3.5 h-3.5" />

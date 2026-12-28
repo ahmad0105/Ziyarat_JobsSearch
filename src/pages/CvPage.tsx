@@ -5,8 +5,8 @@ import { useToast } from '../components/ToastConfirm';
 import type { CvVersion, CvViewRecord } from '../../shared/types';
 import { formatRiyadhDateTime } from '../../shared/utils';
 
-export function CvPage() {
-  const { confirm, toastSuccess } = useToast();
+export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void } = {}) {
+  const { confirm, toastSuccess, toastError } = useToast();
   const [cvs, setCvs] = useState<CvVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [label, setLabel] = useState('');
@@ -86,8 +86,12 @@ export function CvPage() {
   };
 
   const patchCv = async (id: string, body: Record<string, unknown>) => {
-    await apiFetch(`/api/cvs/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
-    await load();
+    try {
+      await apiFetch(`/api/cvs/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+      await load();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر تحديث السيرة الذاتية');
+    }
   };
 
   const deleteCv = async (id: string) => {
@@ -270,9 +274,20 @@ export function CvPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    patchCv(cv.id, cv.is_revoked ? { regenerate_token: true } : { is_revoked: true })
-                  }
+                  onClick={async () => {
+                    if (
+                      !cv.is_revoked &&
+                      !(await confirm({
+                        title: 'إلغاء رابط السيرة الذاتية',
+                        message: 'هل تريد تعطيل الرابط الحالي؟ لن يتمكن أي شخص أرسلته له من فتحه بعد الآن.',
+                        confirmText: 'إلغاء الرابط',
+                        danger: true,
+                      }))
+                    ) {
+                      return;
+                    }
+                    await patchCv(cv.id, cv.is_revoked ? { regenerate_token: true } : { is_revoked: true });
+                  }}
                   className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-1.5"
                 >
                   {cv.is_revoked ? <RefreshCw className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
@@ -295,9 +310,19 @@ export function CvPage() {
                       {viewsByCv[cv.id]?.map((v) => (
                         <div key={v.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-medium truncate">
-                              {v.company_name || 'رابط عام (غير مرتبط بشركة)'}
-                            </span>
+                            {v.company_id && onOpenCompany ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCompany(v.company_id!)}
+                                className="font-medium truncate text-teal-700 dark:text-teal-400 hover:underline text-right"
+                              >
+                                {v.company_name || 'شركة'}
+                              </button>
+                            ) : (
+                              <span className="font-medium truncate">
+                                {v.company_name || 'رابط عام (غير مرتبط بشركة)'}
+                              </span>
+                            )}
                             {v.is_bot === 1 ? (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500">
                                 بوت / معاينة

@@ -183,11 +183,34 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   const [districtFilter, setDistrictFilter] = useState('');
   const districtSelectRef = useRef<HTMLSelectElement>(null);
 
-  // Active Tour Mode (Multi-stop route planner) & Gap-Filler Radar
-  const [tourMode, setTourMode] = useState(false);
-  const [tourIds, setTourIds] = useState<string[]>([]);
-  const [tourStepIdx, setTourStepIdx] = useState(0);
+  // Active Tour Mode (persisted in sessionStorage so opening Stop #1 never wipes your tour!)
+  const TOUR_STORAGE_KEY = 'ziyarat_active_tour_v1';
+  const loadSavedTour = () => {
+    try {
+      const raw = sessionStorage.getItem(TOUR_STORAGE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as { tourMode?: boolean; tourIds?: string[]; tourStepIdx?: number; visitedStopIds?: string[] };
+    } catch {
+      return null;
+    }
+  };
+  const savedTour = useRef(loadSavedTour()).current;
+  const [tourMode, setTourMode] = useState(Boolean(savedTour?.tourMode));
+  const [tourIds, setTourIds] = useState<string[]>(savedTour?.tourIds ?? []);
+  const [tourStepIdx, setTourStepIdx] = useState(savedTour?.tourStepIdx ?? 0);
+  const [visitedStopIds, setVisitedStopIds] = useState<string[]>(savedTour?.visitedStopIds ?? []);
   const [radarKm, setRadarKm] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        TOUR_STORAGE_KEY,
+        JSON.stringify({ tourMode, tourIds, tourStepIdx, visitedStopIds })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [tourMode, tourIds, tourStepIdx, visitedStopIds]);
 
   // Selected company on map
   const [selected, setSelected] = useState<MapPinItem | null>(null);
@@ -657,6 +680,15 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {cur.primary_phone && (
+                    <a
+                      href={`tel:${cur.primary_phone}`}
+                      className="touch-target px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>اتصال</span>
+                    </a>
+                  )}
                   <a
                     href={`https://www.google.com/maps/dir/?api=1&destination=${cur.lat},${cur.lng}`}
                     target="_blank"
@@ -673,6 +705,30 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                   >
                     <Building2 className="w-3.5 h-3.5" />
                     <span>فتح لتسجيل الزيارة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisitedStopIds((prev) => (prev.includes(cur.id) ? prev : [...prev, cur.id]));
+                      if (safeIdx < optimizedTour.ordered.length - 1) {
+                        const next = safeIdx + 1;
+                        setTourStepIdx(next);
+                        handleFocusOnMap(optimizedTour.ordered[next]);
+                      }
+                    }}
+                    className={`touch-target px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 ${
+                      visitedStopIds.includes(cur.id)
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                  >
+                    <span>
+                      {visitedStopIds.includes(cur.id)
+                        ? 'تمت المحطة ✓'
+                        : safeIdx < optimizedTour.ordered.length - 1
+                        ? 'تمت ← التالية'
+                        : 'إنهاء المحطة ✓'}
+                    </span>
                   </button>
                   <a
                     href={buildMultiStopGoogleMapsUrl(optimizedTour.ordered, userPos)}
@@ -789,17 +845,6 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
               {r.label}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => setHotOnly((v) => !v)}
-            className={`touch-target px-3.5 rounded-xl text-xs font-medium shrink-0 transition-colors ${
-              hotOnly
-                ? 'bg-green-600 text-white'
-                : 'bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
-            }`}
-          >
-            ملاءمة 60+
-          </button>
         </div>
       </div>
 

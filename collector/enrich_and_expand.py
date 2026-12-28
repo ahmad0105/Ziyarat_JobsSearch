@@ -162,8 +162,11 @@ SWE_KEYWORD_RE = re.compile(
     re.I,
 )
 PHONE_RAW_RE = re.compile(
-    r"(?:(?:\+|00)966[\s\-]?|0)?(?:5\d[\s\-]?\d{3}[\s\-]?\d{4}|1[1-7][\s\-]?\d{3}[\s\-]?\d{4}|9200[\s\-]?\d{5}|800[\s\-]?\d{7})"
+    r"(?<!\d)(?:(?:\+|00)966[\s\-]?|0)(?:5\d[\s\-]?\d{3}[\s\-]?\d{4}|1[1-467][\s\-]?\d{3}[\s\-]?\d{4}|9200[\s\-]?\d{5}|800[\s\-]?\d{7})(?!\d)"
 )
+DUMMY_PHONES = {"+966179208881"}
+SCRIPT_STYLE_RE = re.compile(r"<(?:script|style|noscript|svg)[^>]*>.*?</(?:script|style|noscript|svg)>", re.I | re.S)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 JEDDAH_CR_RE = re.compile(r"\b(4030\d{6})\b")
 SEO_TITLE_RE = re.compile(
@@ -1127,20 +1130,31 @@ def fetch_sitemap_discover(origin: str, row: dict) -> str:
 
 
 def extract_contacts_from_html(html: str, row: dict):
-    # Phones (Saudi only)
-    existing_phones = [p.strip() for p in (row.get("phones") or "").split("|") if p.strip()]
-    for m in PHONE_RAW_RE.findall(html):
+    # Strip <script>/<style>/<svg> & tags so timestamps/CSS/JS numbers never pollute phones
+    clean_text = HTML_TAG_RE.sub(" ", SCRIPT_STYLE_RE.sub(" ", html))
+    tel_hits = re.findall(r'href=["\']tel:([^"\']+)["\']', html, re.I)
+    phone_source = " ".join(tel_hits) + " " + clean_text
+
+    # Phones (Saudi only, drop known dummy/timestamp pollution)
+    existing_phones = [
+        p.strip() for p in (row.get("phones") or "").split("|")
+        if p.strip() and p.strip() not in DUMMY_PHONES
+    ]
+    for m in PHONE_RAW_RE.findall(phone_source):
         cp = clean_saudi_phone(m)
-        if cp and cp not in existing_phones and len(existing_phones) < 4:
+        if cp and cp not in DUMMY_PHONES and cp not in existing_phones and len(existing_phones) < 4:
             existing_phones.append(cp)
     if existing_phones:
         row["phones"] = " | ".join(existing_phones)
         row["phone_types"] = " | ".join(sorted({classify_phone(p) for p in existing_phones}))
+    else:
+        row["phones"] = ""
+        row["phone_types"] = ""
 
     # Emails (prioritize hr@/careers@/jobs@)
     existing_emails = [e.strip().lower() for e in (row.get("emails") or "").split("|") if e.strip()]
     found_emails = []
-    for em in EMAIL_RE.findall(html):
+    for em in EMAIL_RE.findall(clean_text):
         el = em.lower()
         if any(bd in el for bd in BAD_EMAIL_DOMAINS) or el.endswith((".png", ".jpg", ".svg", ".webp")):
             continue

@@ -56,7 +56,21 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.open(API_CACHE).then((cache) => cache.match(event.request)))
+        .catch(() =>
+          caches.open(API_CACHE).then((cache) =>
+            cache.match(event.request).then(
+              (cached) =>
+                cached ||
+                new Response(
+                  JSON.stringify({ error: 'لا يوجد اتصال بالإنترنت ولا توجد نسخة محفوظة محلياً.' }),
+                  {
+                    status: 503,
+                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                  }
+                )
+            )
+          )
+        )
     );
     return;
   }

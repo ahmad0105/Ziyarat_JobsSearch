@@ -120,7 +120,11 @@ export function TemplatesPage() {
         </div>
       )}
 
-      {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-sm">{error}</div>}
+      {error && (
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
+          {error}
+        </div>
+      )}
 
       {editing && (
         <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border-2 border-teal-600 space-y-3">
