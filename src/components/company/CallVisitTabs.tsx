@@ -148,7 +148,9 @@ interface VisitTabProps {
   visitForm: VisitFormState;
   setVisitForm: React.Dispatch<React.SetStateAction<VisitFormState>>;
   actionBusy: boolean;
+  photoBusy?: boolean;
   onPhotoUpload: (file: File) => void;
+  onPreviewPhoto?: (src: string) => void;
   onLogVisit: () => void;
 }
 
@@ -156,7 +158,9 @@ export function VisitTab({
   visitForm,
   setVisitForm,
   actionBusy,
+  photoBusy = false,
   onPhotoUpload,
+  onPreviewPhoto,
   onLogVisit,
 }: VisitTabProps) {
   return (
@@ -311,12 +315,37 @@ export function VisitTab({
             className="hidden"
           />
         </label>
-        {visitForm.photo_data && (
+        {photoBusy && (
+          <span className="text-xs text-teal-700 dark:text-teal-300 font-medium animate-pulse">
+            جارٍ معالجة وضغط الصورة...
+          </span>
+        )}
+        {visitForm.photo_data && !photoBusy && (
           <div className="flex items-center gap-2">
-            <img src={visitForm.photo_data} alt="معاينة" className="h-12 w-12 rounded-lg object-cover border dark:border-stone-700" />
-            <button type="button" onClick={() => setVisitForm({ ...visitForm, photo_data: '' })} className="text-xs text-red-600">
-              إزالة
+            <button
+              type="button"
+              onClick={() => onPreviewPhoto?.(visitForm.photo_data)}
+              title="اضغط للتكبير"
+              className="relative group"
+            >
+              <img
+                src={visitForm.photo_data}
+                alt="معاينة"
+                className="h-14 w-14 rounded-lg object-cover border border-stone-200 dark:border-stone-700 cursor-zoom-in"
+              />
             </button>
+            <div className="flex flex-col items-start gap-0.5">
+              <span className="text-[10px] text-stone-500">
+                ~{Math.max(1, Math.round((visitForm.photo_data.length * 3) / 4 / 1024))} KB
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisitForm({ ...visitForm, photo_data: '' })}
+                className="text-xs text-red-600 font-medium"
+              >
+                إزالة
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -93,6 +93,8 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
   const [error, setError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<SubTab>(initialTab);
   const [briefFields, setBriefFields] = useState({ work_hours: '', referred_by: '', careers_url: '' });
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [postCallSuggestion, setPostCallSuggestion] = useState<{ label: string; tab: SubTab } | null>(null);
 
@@ -514,11 +516,15 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
   };
 
   const handlePhotoUpload = async (file: File) => {
+    setPhotoBusy(true);
     try {
       const dataUrl = await compressPhotoUnder200KB(file);
       setVisitForm((prev) => ({ ...prev, photo_data: dataUrl }));
-    } catch {
-      toastError('تعذر ضغط الصورة');
+      showToast('تمت معالجة الصورة بجودة عالية للقراءة ✓');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر ضغط الصورة');
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -1565,7 +1571,19 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                       {v.tech_stack && <div className="text-xs text-stone-600 dark:text-stone-300">التقنيات: {v.tech_stack}</div>}
                       {v.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{v.notes}</p>}
                       {v.photo_data && (
-                        <img src={v.photo_data} alt="صورة الزيارة" className="mt-2 rounded-lg max-h-40 object-cover border border-stone-200 dark:border-stone-800" />
+                        <button
+                          type="button"
+                          onClick={() => setLightboxPhoto(v.photo_data!)}
+                          className="mt-2 block text-right group"
+                          title="اضغط لتكبير الصورة"
+                        >
+                          <img
+                            src={v.photo_data}
+                            alt="صورة الزيارة"
+                            className="rounded-lg max-h-44 object-cover border border-stone-200 dark:border-stone-800 cursor-zoom-in group-hover:opacity-90 transition-opacity"
+                          />
+                          <span className="text-[10px] text-teal-700 dark:text-teal-400">اضغط لتكبير الصورة</span>
+                        </button>
                       )}
                     </div>
                   ),
@@ -1667,7 +1685,9 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           visitForm={visitForm}
           setVisitForm={setVisitForm}
           actionBusy={actionBusy}
+          photoBusy={photoBusy}
           onPhotoUpload={handlePhotoUpload}
+          onPreviewPhoto={(src) => setLightboxPhoto(src)}
           onLogVisit={handleLogVisit}
         />
       )}
@@ -1738,6 +1758,39 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           companyId={companyId}
           companyName={company.name_display}
         />
+      )}
+
+      {/* Full-Screen Photo Lightbox for reading business cards & doorplates */}
+      {lightboxPhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[130] bg-black/90 backdrop-blur-xs flex flex-col items-center justify-center p-3"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div className="w-full max-w-3xl flex items-center justify-between gap-2 pb-2" onClick={(e) => e.stopPropagation()}>
+            <a
+              href={lightboxPhoto}
+              download={`ziyarat-visit-${company.name_display.replace(/\s+/g, '_')}.webp`}
+              className="touch-target px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              حفظ الصورة
+            </a>
+            <button
+              type="button"
+              onClick={() => setLightboxPhoto(null)}
+              className="touch-target px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+            >
+              إغلاق ✕
+            </button>
+          </div>
+          <img
+            src={lightboxPhoto}
+            alt="صورة مكبّرة"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full rounded-xl object-contain shadow-2xl"
+          />
+        </div>
       )}
 
       {/* Sticky Mobile Field Action Bar (replaces bottom nav inside CompanyDetailPage) */}

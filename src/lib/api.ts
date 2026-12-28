@@ -62,38 +62,99 @@ export function clearDraft(key: string): void {
   }
 }
 
-// --- Client-side photo compression under 200KB for visit photos ---
-export async function compressPhotoUnder200KB(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
+// --- Client-side photo compression under 200KB for visit photos (sharp text for business cards & doorplates) ---
+async function decodeImageFile(file: File): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  close: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+        close: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback for Safari/older browsers or formats where createImageBitmap fails
+    }
+  }
+
+  const objUrl = URL.createObjectURL(file);
   try {
-    const maxDim = 1024;
-    let w = bitmap.width;
-    let h = bitmap.height;
-    if (w > maxDim || h > maxDim) {
-      const scale = maxDim / Math.max(w, h);
-      w = Math.round(w * scale);
-      h = Math.round(h * scale);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذر قراءة ملف الصورة — تأكد أنها صورة صالحة'));
+      el.src = objUrl;
+    });
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+      close: () => URL.revokeObjectURL(objUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objUrl);
+    throw err;
+  }
+}
+
+export async function compressPhotoUnder200KB(file: File): Promise<string> {
+  const decoded = await decodeImageFile(file);
+  try {
+    // 1400px keeps small Arabic/English text on business cards & doorplates crisp
+    const maxDim = 1400;
+    let baseW = decoded.width;
+    let baseH = decoded.height;
+    if (baseW > maxDim || baseH > maxDim) {
+      const scale = maxDim / Math.max(baseW, baseH);
+      baseW = Math.max(1, Math.round(baseW * scale));
+      baseH = Math.max(1, Math.round(baseH * scale));
     }
 
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(bitmap, 0, 0, w, h);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('تعذر تهيئة معالج الصور في المتصفح');
 
-    for (const quality of [0.75, 0.6, 0.45, 0.3]) {
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      if (dataUrl.length <= 260_000) {
-        return dataUrl;
+    // Prefer WebP when supported (~35% sharper text at the same byte budget than JPEG)
+    canvas.width = 2;
+    canvas.height = 2;
+    const mime = canvas.toDataURL('image/webp', 0.8).startsWith('data:image/webp')
+      ? 'image/webp'
+      : 'image/jpeg';
+
+    const MAX_CHARS = 260_000; // safely below Worker MAX_PHOTO_CHARS (285_000)
+    const scales = [1, 0.8, 0.65, 0.5];
+    const qualities = [0.82, 0.72, 0.6, 0.48, 0.36];
+
+    let lastUrl = '';
+    for (const sc of scales) {
+      const w = Math.max(1, Math.round(baseW * sc));
+      const h = Math.max(1, Math.round(baseH * sc));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      decoded.draw(ctx, w, h);
+
+      for (const q of qualities) {
+        lastUrl = canvas.toDataURL(mime, q);
+        if (lastUrl.length <= MAX_CHARS) {
+          return lastUrl;
+        }
       }
     }
-    // Fallback smaller resize (redraw bitmap after resizing canvas)
-    canvas.width = Math.round(w * 0.6);
-    canvas.height = Math.round(h * 0.6);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.45);
+
+    if (lastUrl.length > 280_000) {
+      throw new Error('الصورة كبيرة جداً حتى بعد الضغط — حاول تقريب الكاميرا أو اقتصاصها');
+    }
+    return lastUrl;
   } finally {
-    bitmap.close();
+    decoded.close();
   }
 }
 
