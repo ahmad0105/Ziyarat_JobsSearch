@@ -121,7 +121,9 @@ export function InterviewTab({
               try {
                 const payload = {
                   ...ivForm,
-                  scheduled_at: ivForm.scheduled_at ? new Date(ivForm.scheduled_at).toISOString() : null,
+                  scheduled_at: ivForm.scheduled_at
+                    ? new Date(`${ivForm.scheduled_at}:00+03:00`).toISOString()
+                    : null,
                 };
                 if (editingInterviewId) {
                   await apiFetchWithOfflineQueue(`/api/interviews/${editingInterviewId}`, {
@@ -208,11 +210,7 @@ export function InterviewTab({
                         setIvForm({
                           stage: iv.stage,
                           scheduled_at: iv.scheduled_at
-                            ? (() => {
-                                const dt = new Date(iv.scheduled_at!);
-                                const local = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000);
-                                return local.toISOString().slice(0, 16);
-                              })()
+                            ? new Date(new Date(iv.scheduled_at).getTime() + 3 * 3600 * 1000).toISOString().slice(0, 16)
                             : '',
                           meeting_url: iv.meeting_url ?? '',
                           location: iv.location ?? '',

@@ -86,6 +86,8 @@ export function CallSprintModal({
     prevIdx: number;
   } | null>(null);
   const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<typeof pendingCommit>(null);
+  pendingRef.current = pendingCommit;
 
   useEffect(() => {
     apiFetch<{ profile: UserProfile }>('/api/settings')
@@ -125,7 +127,28 @@ export function CallSprintModal({
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      // Flush any uncommitted outcome on sudden unmount/back-nav so no call is ever silently dropped
+      const pending = pendingRef.current;
+      if (pending) {
+        pendingRef.current = null;
+        void apiFetchWithOfflineQueue(`/api/companies/${pending.company.id}/calls`, {
+          method: 'POST',
+          offlineLabel: `مكالمة سريعة: ${pending.company.name_display}`,
+          body: JSON.stringify({
+            outcome: pending.outcome,
+            contact_person: pending.contactPerson.trim() || null,
+            appointment_at: pending.appointmentAt
+              ? new Date(`${pending.appointmentAt}:00+03:00`).toISOString()
+              : null,
+            whatsapp_consent: pending.waConsent,
+            notes: pending.notes.trim() || null,
+          }),
+        }).catch(() => {});
+      }
     };
   }, []);
 
@@ -136,6 +159,7 @@ export function CallSprintModal({
   const callable = source === 'priority' ? priorityQueue : pageCallable;
 
   const commitCall = async (payload: NonNullable<typeof pendingCommit>) => {
+    pendingRef.current = null;
     setSaving(true);
     try {
       let appointmentIso: string | null = null;

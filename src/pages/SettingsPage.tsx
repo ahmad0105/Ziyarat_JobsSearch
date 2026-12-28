@@ -376,10 +376,14 @@ export function SettingsPage() {
           />
           <button
             type="button"
-            onClick={() => {
-              navigator.clipboard.writeText(bookmarkletCode);
-              setMsg({ text: 'تم نسخ كود الـ Bookmarklet ✓', kind: 'success' });
-              setTimeout(() => setMsg(null), 2500);
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(bookmarkletCode);
+                setMsg({ text: 'تم نسخ كود الـ Bookmarklet ✓', kind: 'success' });
+                setTimeout(() => setMsg(null), 2500);
+              } catch {
+                toastError('تعذر النسخ التلقائي — انسخ الكود يدوياً من المربع.');
+              }
             }}
             className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1"
           >

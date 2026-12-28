@@ -99,7 +99,7 @@ export function CallTab({
                     title: `موعد: ${company.name_display}`,
                     location: company.address || company.district || 'جدة',
                     description: callForm.notes,
-                    startIso: new Date(callForm.appointment_at).toISOString(),
+                    startIso: new Date(`${callForm.appointment_at}:00+03:00`).toISOString(),
                     durationMinutes: 45,
                   })
                 }

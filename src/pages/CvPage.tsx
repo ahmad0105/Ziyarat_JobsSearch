@@ -65,9 +65,13 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
   const getSelfPreviewUrl = (token: string) => `${window.location.origin}/cv/${token}?self=1`;
 
   const handleCopy = async (cv: CvVersion) => {
-    await navigator.clipboard.writeText(getPublicUrl(cv.share_token));
-    setCopiedId(cv.id);
-    setTimeout(() => setCopiedId(null), 1800);
+    try {
+      await navigator.clipboard.writeText(getPublicUrl(cv.share_token));
+      setCopiedId(cv.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      toastError('تعذر نسخ الرابط تلقائياً — انسخه من زر المعاينة.');
+    }
   };
 
   const handleShareFile = async (cv: CvVersion) => {

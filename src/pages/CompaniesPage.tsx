@@ -828,8 +828,8 @@ export function CompaniesPage({
                 type="button"
                 onClick={() => {
                   setStatus(''); setHiringStage(''); setAccessType(''); setHiringSignal('');
-                  setDistrict(''); setHasDev(''); setHasPhone('');
-                  setHasEmail(''); setPhoneType(''); setLastContact(''); setSort('default');
+                  setDistrict(''); setHubBuilding(''); setHasDev(''); setHasPhone('');
+                  setHasEmail(''); setPhoneType(''); setLastContact(''); setMissingFollowUp(false); setSort('default');
                 }}
                 className="text-xs text-red-600 dark:text-red-400 hover:underline px-2 py-1"
               >
@@ -1350,7 +1350,12 @@ export function CompaniesPage({
           <div className="bg-white dark:bg-stone-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-lg">استيراد companies.csv</h3>
-              <button type="button" onClick={() => setShowImport(false)} className="touch-target flex items-center justify-center rounded-xl">
+              <button
+                type="button"
+                disabled={Boolean(importProgress?.running)}
+                onClick={() => setShowImport(false)}
+                className="touch-target flex items-center justify-center rounded-xl disabled:opacity-40"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
