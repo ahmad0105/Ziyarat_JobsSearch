@@ -232,6 +232,16 @@ DEFAULT_SEARCH_QUERIES = [
     '"cybersecurity" company "Jeddah" site:.sa',
     '"Flutter" OR "React Native" "Jeddah" company',
     '"Odoo" partner "Jeddah"',
+    '"digital agency" "Jeddah" web OR app',
+    '"creative agency" "Jeddah" website OR development',
+    '"web design agency" "Jeddah"',
+    '"وكالة رقمية" "جدة"',
+    '"شركة تصميم مواقع" "جدة"',
+    '"e-commerce agency" OR "shopify" OR "wordpress" "Jeddah"',
+    '"تطوير متاجر" "سلة" OR "زد" "جدة"',
+    '"UI UX" agency "Jeddah"',
+    '"King Road Tower" OR "HQ Tower" "Jeddah" technology OR software',
+    '"digital transformation" OR "cloud solutions" "Jeddah" site:.sa',
 ]
 
 # Known Jeddah business towers / startup hubs for auto-tagging walk-in clusters (within ~250m)
@@ -850,9 +860,12 @@ def fetch_search_api_discovery(
     batch_size: int = 6,
     reset_cache: bool = False,
     dry_run: bool = False,
+    provider_pref: str = "auto",
 ):
     tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
     serper_key = os.environ.get("SERPER_API_KEY", "").strip()
+    use_serper = (provider_pref == "serper" and bool(serper_key)) or (provider_pref == "auto" and bool(serper_key) and not tavily_key)
+    use_tavily = (provider_pref == "tavily" and bool(tavily_key)) or (provider_pref == "auto" and bool(tavily_key) and not use_serper)
 
     history = set() if reset_cache else set(load_json(SEARCH_HISTORY_PATH, []))
     raw_cache = load_json(RAW_CACHE_PATH, {})
@@ -867,7 +880,7 @@ def fetch_search_api_discovery(
             return []
 
     if dry_run:
-        provider = "Tavily" if tavily_key else ("Serper" if serper_key else "NO KEY SET")
+        provider = "Serper" if use_serper else ("Tavily" if use_tavily else "NO KEY SET")
         print(f"[DRY RUN] Would run {len(queries)} queries via {provider} ({format_usage_line()}):")
         for i, q in enumerate(queries, 1):
             cached_tag = " (CACHED - 0 credits!)" if q in raw_cache else " (1 credit)"
@@ -886,7 +899,19 @@ def fetch_search_api_discovery(
         if hits is None:
             hits = []
             try:
-                if tavily_key:
+                if use_serper:
+                    body = json.dumps({"q": q, "gl": "sa", "num": 10}).encode("utf-8")
+                    req = urllib.request.Request(
+                        "https://google.serper.dev/search",
+                        data=body,
+                        headers={"Content-Type": "application/json", "X-API-KEY": serper_key, "User-Agent": USER_AGENT},
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                        for r in data.get("organic", []):
+                            hits.append([r.get("title") or "", r.get("link") or "", r.get("snippet") or ""])
+                    bump_usage("serper", 1)
+                elif use_tavily:
                     body = json.dumps({
                         "api_key": tavily_key,
                         "query": q,
@@ -904,18 +929,6 @@ def fetch_search_api_discovery(
                         for r in data.get("results", []):
                             hits.append([r.get("title") or "", r.get("url") or "", r.get("content") or ""])
                     bump_usage("tavily", 1)
-                elif serper_key:
-                    body = json.dumps({"q": q, "gl": "sa", "num": 10}).encode("utf-8")
-                    req = urllib.request.Request(
-                        "https://google.serper.dev/search",
-                        data=body,
-                        headers={"Content-Type": "application/json", "X-API-KEY": serper_key, "User-Agent": USER_AGENT},
-                    )
-                    with urllib.request.urlopen(req, timeout=15) as resp:
-                        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                        for r in data.get("organic", []):
-                            hits.append([r.get("title") or "", r.get("link") or "", r.get("snippet") or ""])
-                    bump_usage("serper", 1)
                 raw_cache[q] = hits
             except Exception as e:
                 print(f"[Search API] Query failed ({q}): {e}")
@@ -1368,6 +1381,7 @@ def main():
     parser.add_argument("--force-enrich", action="store_true", help="Ignore 30-day enriched_at cache")
     parser.add_argument("--review", action="store_true", help="Review new candidates interactively before merging")
     parser.add_argument("--summary", action="store_true", help="Print compact 6-line summary only and exit")
+    parser.add_argument("--provider", choices=["auto", "serper", "tavily"], default="auto", help="Search API provider")
     parser.add_argument("--reset-search-cache", action="store_true", help="Clear search_history.json")
     args = parser.parse_args()
 
@@ -1388,6 +1402,7 @@ def main():
             batch_size=args.batch,
             reset_cache=args.reset_search_cache,
             dry_run=True,
+            provider_pref=args.provider,
         )
         return
 
@@ -1471,6 +1486,7 @@ def main():
             custom_query=args.query,
             batch_size=args.batch,
             reset_cache=args.reset_search_cache,
+            provider_pref=args.provider,
         )
         print(f"[Search API] {len(hits)} filtered Jeddah candidates")
         new_candidates.extend(hits)
