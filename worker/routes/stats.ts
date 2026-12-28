@@ -6,6 +6,8 @@ export const statsRouter = new Hono<{ Bindings: WorkerEnv }>();
 // --- Analytics & Pipeline Stats ---
 statsRouter.get('/stats', async (c) => {
   const db = c.env.DB;
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
+  const fourteenDaysAgo = new Date(Date.now() - 14 * 86400 * 1000).toISOString();
 
   const [
     classRes,
@@ -17,6 +19,10 @@ statsRouter.get('/stats', async (c) => {
     messagesRes,
     phoneTypesRes,
     districtsRes,
+    weeklyRes,
+    fitBandsRes,
+    callHoursRes,
+    staleWarmRes,
   ] = await db.batch([
     db.prepare(`
       SELECT
@@ -77,6 +83,61 @@ statsRouter.get('/stats', async (c) => {
       ORDER BY cnt DESC
       LIMIT 15
     `),
+    db
+      .prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM calls WHERE called_at >= ?) AS calls_7d,
+          (SELECT COUNT(*) FROM calls WHERE called_at >= ? AND called_at < ?) AS calls_prev7d,
+          (SELECT COUNT(*) FROM visits WHERE visited_at >= ?) AS visits_7d,
+          (SELECT COUNT(*) FROM visits WHERE visited_at >= ? AND visited_at < ?) AS visits_prev7d,
+          (SELECT COUNT(*) FROM messages WHERE sent_at >= ?) AS messages_7d,
+          (SELECT COUNT(*) FROM messages WHERE sent_at >= ? AND sent_at < ?) AS messages_prev7d,
+          (SELECT COUNT(*) FROM cv_views WHERE is_bot = 0 AND viewed_at >= ?) AS cv_views_7d,
+          (SELECT COUNT(*) FROM cv_views WHERE is_bot = 0 AND viewed_at >= ? AND viewed_at < ?) AS cv_views_prev7d
+      `)
+      .bind(
+        sevenDaysAgo, fourteenDaysAgo, sevenDaysAgo,
+        sevenDaysAgo, fourteenDaysAgo, sevenDaysAgo,
+        sevenDaysAgo, fourteenDaysAgo, sevenDaysAgo,
+        sevenDaysAgo, fourteenDaysAgo, sevenDaysAgo
+      ),
+    db.prepare(`
+      SELECT
+        CASE
+          WHEN COALESCE(fit_score, 0) >= 60 THEN 'hot'
+          WHEN COALESCE(fit_score, 0) >= 35 THEN 'warm'
+          ELSE 'other'
+        END AS band,
+        COUNT(*) AS total,
+        SUM(CASE WHEN pipeline_status != 'new' THEN 1 ELSE 0 END) AS contacted,
+        SUM(CASE WHEN hiring_stage IN ('interview', 'tech_test', 'offer', 'hired') THEN 1 ELSE 0 END) AS interviewing
+      FROM companies
+      WHERE company_class != 'excluded'
+      GROUP BY band
+    `),
+    db.prepare(`
+      SELECT
+        ((CAST(strftime('%H', called_at) AS INTEGER) + 3) % 24) AS riyadh_hour,
+        COUNT(*) AS total,
+        SUM(CASE WHEN outcome IN ('visit_welcomed', 'send_email', 'call_later') THEN 1 ELSE 0 END) AS positive
+      FROM calls
+      GROUP BY riyadh_hour
+      ORDER BY positive DESC, total DESC
+      LIMIT 5
+    `),
+    db
+      .prepare(`
+        SELECT c.id, c.name_display, c.district, c.pipeline_status, c.last_contact_at, c.fit_score
+        FROM companies c
+        WHERE c.company_class != 'excluded'
+          AND c.do_not_contact = 0
+          AND c.pipeline_status IN ('visit_scheduled', 'visited', 'follow_up')
+          AND COALESCE(c.hiring_stage, 'none') NOT IN ('rejected', 'dormant', 'hired')
+          AND c.last_contact_at IS NOT NULL AND c.last_contact_at < ?
+        ORDER BY COALESCE(c.fit_score, 0) DESC, c.last_contact_at ASC
+        LIMIT 5
+      `)
+      .bind(sevenDaysAgo),
   ]);
 
   const clsRow = (classRes.results[0] as {
@@ -223,6 +284,15 @@ statsRouter.get('/stats', async (c) => {
     messages_by_channel: messagesByChannel,
     phone_types: phoneTypes,
     top_districts: topDistricts,
+    weekly_summary: weeklyRes.results[0] ?? {
+      calls_7d: 0, calls_prev7d: 0,
+      visits_7d: 0, visits_prev7d: 0,
+      messages_7d: 0, messages_prev7d: 0,
+      cv_views_7d: 0, cv_views_prev7d: 0,
+    },
+    fit_band_roi: fitBandsRes.results,
+    best_call_hours: callHoursRes.results,
+    stale_warm: staleWarmRes.results,
   });
 });
 

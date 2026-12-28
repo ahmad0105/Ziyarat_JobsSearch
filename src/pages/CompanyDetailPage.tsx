@@ -469,6 +469,11 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         setPostCallSuggestion({ label: 'طلبوا إرسال إيميل — اضغط لإرسال السيرة الذاتية الآن (قالب بعد المكالمة)', tab: 'outreach' });
       } else if (loggedOutcome === 'visit_welcomed') {
         setPostCallSuggestion({ label: 'رحّبوا بالزيارة! اضغط هنا عند وصولك لتسجيل الزيارة فوراً', tab: 'visit' });
+      } else if (loggedOutcome === 'no_openings') {
+        setPostCallSuggestion({
+          label: 'لا شواغر اليوم = خطوة أقرب للفرصة الصح! اضغط هنا لو حبيت ترسل رسالة لطيفة لطلب ترشيح أو حفظ سيرتك.',
+          tab: 'outreach',
+        });
       } else {
         setPostCallSuggestion(null);
       }

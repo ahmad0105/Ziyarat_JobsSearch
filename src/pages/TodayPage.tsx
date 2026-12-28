@@ -81,6 +81,7 @@ interface TodayData {
   };
   dailyTargets?: DailyTargets;
   missingNextAction?: number;
+  activeDaysThisWeek?: string[];
   stats: {
     active_total?: number;
     class_a?: number;
@@ -426,6 +427,40 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
             );
           })}
         </div>
+
+        {/* Calm Sun-Thu consistency indicator (Fri-Sat automatically exempt) */}
+        {!loading && (() => {
+          const activeSet = new Set(data?.activeDaysThisWeek ?? []);
+          const dayLabels = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
+          const riyadhNow = new Date(Date.now() + 3 * 3600 * 1000);
+          const curDow = riyadhNow.getUTCDay();
+          const daysSinceSun = curDow === 6 ? 6 : curDow;
+          const sunMs = Date.UTC(riyadhNow.getUTCFullYear(), riyadhNow.getUTCMonth(), riyadhNow.getUTCDate()) - daysSinceSun * 86400 * 1000;
+          const weekDates = [0, 1, 2, 3, 4].map((offset) => new Date(sunMs + offset * 86400 * 1000).toISOString().slice(0, 10));
+          const hitCount = weekDates.filter((d) => activeSet.has(d)).length;
+          return (
+            <div className="pt-2 border-t border-stone-100 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-stone-500">استمرارية الأسبوع (الجمعة والسبت راحة تلقائية):</span>
+              <div className="flex items-center gap-1.5">
+                {weekDates.map((d, i) => (
+                  <span
+                    key={d}
+                    className={`px-2 py-0.5 rounded-full font-medium ${
+                      activeSet.has(d)
+                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-stone-100 dark:bg-stone-800 text-stone-400'
+                    }`}
+                  >
+                    {dayLabels[i]}
+                  </span>
+                ))}
+                <span className="font-bold text-stone-700 dark:text-stone-200 mr-1" dir="ltr">
+                  {hitCount}/5
+                </span>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Pipeline Summary Strip (clickable filters!) */}

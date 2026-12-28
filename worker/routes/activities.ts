@@ -46,6 +46,7 @@ activitiesRouter.get('/today', async (c) => {
     targetsRes,
     missingNextRes,
     hotCvViewsRes,
+    weekActivityRes,
   ] = await db.batch([
     db
       .prepare(
@@ -143,6 +144,21 @@ activitiesRouter.get('/today', async (c) => {
          LIMIT 10`
       )
       .bind(new Date(Date.now() - 14 * 86400 * 1000).toISOString()),
+    db
+      .prepare(
+        `SELECT DISTINCT strftime('%Y-%m-%d', datetime(ts, '+3 hours')) AS riyadh_day FROM (
+          SELECT called_at AS ts FROM calls WHERE called_at >= ?
+          UNION ALL
+          SELECT visited_at AS ts FROM visits WHERE visited_at >= ?
+          UNION ALL
+          SELECT sent_at AS ts FROM messages WHERE sent_at >= ?
+        )`
+      )
+      .bind(
+        new Date(Date.now() - 7 * 86400 * 1000).toISOString(),
+        new Date(Date.now() - 7 * 86400 * 1000).toISOString(),
+        new Date(Date.now() - 7 * 86400 * 1000).toISOString()
+      ),
   ]);
 
   let dailyTargets = { calls: 10, visits: 3, followups: 5 };
@@ -162,6 +178,7 @@ activitiesRouter.get('/today', async (c) => {
     dailyProgress: dailyProgressRes.results[0] ?? { calls_today: 0, visits_today: 0, messages_today: 0 },
     dailyTargets,
     missingNextAction: Number((missingNextRes.results[0] as { cnt?: number })?.cnt ?? 0),
+    activeDaysThisWeek: (weekActivityRes.results as { riyadh_day: string }[]).map((r) => r.riyadh_day).filter(Boolean),
     recentCalls: recentCallsRes.results,
     recentVisits: recentVisitsRes.results,
   });

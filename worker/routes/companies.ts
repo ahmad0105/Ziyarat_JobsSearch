@@ -97,6 +97,31 @@ companiesRouter.get('/hubs', async (c) => {
   return c.json({ hubs: res.results });
 });
 
+// --- Jeddah Champions / Warm People Radar ---
+companiesRouter.get('/champions', async (c) => {
+  const res = await c.env.DB.prepare(
+    `SELECT
+      cc.id, cc.company_id, c.name_display AS company_name, c.district,
+      cc.contact_type, cc.value, cc.phone_type, cc.owner_name, cc.owner_role,
+      cc.linkedin_url, cc.warmth_tag, cc.whatsapp_consent, cc.last_verified,
+      c.last_contact_at
+     FROM company_contacts cc
+     JOIN companies c ON c.id = cc.company_id
+     WHERE c.company_class != 'excluded'
+       AND (
+         (cc.owner_name IS NOT NULL AND TRIM(cc.owner_name) != '')
+         OR cc.warmth_tag IS NOT NULL
+         OR (cc.linkedin_url IS NOT NULL AND TRIM(cc.linkedin_url) != '')
+       )
+     ORDER BY
+       CASE cc.warmth_tag WHEN 'champion' THEN 0 WHEN 'decision_maker' THEN 1 WHEN 'gatekeeper' THEN 2 ELSE 3 END,
+       COALESCE(cc.whatsapp_consent, 0) DESC,
+       cc.updated_at DESC
+     LIMIT 30`
+  ).all();
+  return c.json({ champions: res.results });
+});
+
 // --- Import Dry-Run Preview ---
 companiesRouter.post('/import-preview', async (c) => {
   const body = await c.req.json<{ source_ids?: string[] }>();

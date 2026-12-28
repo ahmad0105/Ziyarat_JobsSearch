@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import { Layout, type NavTab } from './components/Layout';
 import { TodayPage } from './pages/TodayPage';
 import { useOfflineQueue } from './lib/offlineQueue';
+import { CommandPalette } from './components/CommandPalette';
 
 // Code-split heavy secondary pages so Today loads blazingly fast on Jeddah 4G
 const CompaniesPage = lazy(() => import('./pages/CompaniesPage').then((m) => ({ default: m.CompaniesPage })));
@@ -103,6 +104,7 @@ export default function App() {
       : null
   );
   const [autoStartTour, setAutoStartTour] = useState(initialRoute.startTour);
+  const [showPalette, setShowPalette] = useState(false);
 
   const [dark, setDark] = useState(() => {
     const saved = localStorage.getItem('ziyarat_theme');
@@ -154,6 +156,11 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+        return;
+      }
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const el = e.target as HTMLElement | null;
         const tag = el?.tagName?.toLowerCase();
@@ -273,6 +280,19 @@ export default function App() {
           <StatsPage onOpenCompany={handleOpenCompany} />
         )}
       </Suspense>
+
+      {showPalette && (
+        <CommandPalette
+          onClose={() => setShowPalette(false)}
+          onNavigate={handleNavigate}
+          onOpenCompany={handleOpenCompany}
+          onAddCompany={() => {
+            setOpenAddOnCompanies(true);
+            handleNavigate('companies');
+          }}
+          onToggleDark={() => setDark((d) => !d)}
+        />
+      )}
     </Layout>
   );
 }

@@ -11,8 +11,10 @@ import {
   PhoneCall,
   RefreshCw,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { WeeklyReviewDrawer, type WeeklyReviewData } from '../components/WeeklyReviewDrawer';
 import {
   CALL_OUTCOME_LABELS,
   PHONE_TYPE_LABELS,
@@ -231,9 +233,26 @@ function HorizontalBarList({
   );
 }
 
+interface ChampionItem {
+  id: string;
+  company_id: string;
+  company_name: string;
+  district: string | null;
+  contact_type: 'phone' | 'email';
+  value: string;
+  owner_name: string | null;
+  owner_role: string | null;
+  linkedin_url: string | null;
+  warmth_tag: string | null;
+  whatsapp_consent: number;
+}
+
 export function StatsPage({ onOpenCompany }: StatsPageProps) {
   const [stats, setStats] = useState<NormalizedStats | null>(null);
   const [priority, setPriority] = useState<PriorityItem[]>([]);
+  const [reviewData, setReviewData] = useState<WeeklyReviewData | null>(null);
+  const [showReview, setShowReview] = useState(false);
+  const [champions, setChampions] = useState<ChampionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -241,12 +260,25 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const [statsRaw, priorityRaw] = await Promise.all([
+      const [statsRaw, priorityRaw, champRaw] = await Promise.all([
         apiFetch<Record<string, unknown>>('/api/stats'),
         apiFetch<unknown>('/api/priority'),
+        apiFetch<{ champions?: ChampionItem[] }>('/api/companies/champions').catch(() => ({ champions: [] })),
       ]);
       setStats(normalizeStatsResponse(statsRaw));
       setPriority(normalizePriorityResponse(priorityRaw));
+      setChampions(champRaw.champions ?? []);
+      setReviewData({
+        weeklySummary: (statsRaw.weekly_summary as WeeklyReviewData['weeklySummary']) ?? {
+          calls_7d: 0, calls_prev7d: 0,
+          visits_7d: 0, visits_prev7d: 0,
+          messages_7d: 0, messages_prev7d: 0,
+          cv_views_7d: 0, cv_views_prev7d: 0,
+        },
+        bestCallHours: (statsRaw.best_call_hours as WeeklyReviewData['bestCallHours']) ?? [],
+        fitBandRoi: (statsRaw.fit_band_roi as WeeklyReviewData['fitBandRoi']) ?? [],
+        staleWarm: (statsRaw.stale_warm as WeeklyReviewData['staleWarm']) ?? [],
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل الإحصائيات وقائمة الأولوية');
     } finally {
@@ -326,15 +358,26 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
             قمع المسار، توزيع الفئات والأحياء، وقائمة الأولوية الذكية
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-1.5 text-sm font-medium transition-colors"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          <span>تحديث</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!reviewData}
+            onClick={() => setShowReview(true)}
+            className="touch-target px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white flex items-center gap-1.5 text-sm font-medium disabled:opacity-50"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>مراجعة الأسبوع</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-1.5 text-sm font-medium transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <span>تحديث</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -344,7 +387,7 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
       )}
 
       {/* Top KPI Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
         <div className="p-3.5 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
           <div className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
             <Building2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
@@ -622,6 +665,69 @@ export function StatsPage({ onOpenCompany }: StatsPageProps) {
           </div>
         )}
       </section>
+
+      {/* Jeddah Champions / Warm People Radar */}
+      {!loading && champions.length > 0 && (
+        <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-bold text-sm flex items-center gap-2">
+              <Users className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+              <span>رادار المعارف والداعمين ({champions.length})</span>
+            </h3>
+            <span className="text-[11px] text-stone-500">الأشخاص ذوو الصلة عبر كل الشركات</span>
+          </div>
+          <div className="divide-y divide-stone-100 dark:divide-stone-800 max-h-72 overflow-y-auto">
+            {champions.slice(0, 15).map((ch) => (
+              <div key={ch.id} className="py-2.5 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenCompany(ch.company_id)}
+                  className="text-right min-w-0 flex-1"
+                >
+                  <div className="text-xs sm:text-sm font-bold truncate">
+                    {ch.owner_name || ch.value}
+                    {ch.owner_role ? <span className="font-normal text-stone-500"> · {ch.owner_role}</span> : null}
+                  </div>
+                  <div className="text-[11px] text-stone-500 truncate">
+                    {ch.company_name}
+                    {ch.district ? ` · حي ${ch.district}` : ''}
+                    {ch.whatsapp_consent === 1 ? ' · موافقة واتساب ✓' : ''}
+                  </div>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {ch.linkedin_url && (
+                    <a
+                      href={ch.linkedin_url.startsWith('http') ? ch.linkedin_url : `https://${ch.linkedin_url}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 text-[11px] font-bold"
+                    >
+                      in
+                    </a>
+                  )}
+                  {ch.contact_type === 'phone' && (
+                    <a
+                      href={`tel:${ch.value}`}
+                      className="px-2.5 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-[11px] font-bold"
+                    >
+                      اتصال
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {showReview && reviewData && (
+        <WeeklyReviewDrawer
+          data={reviewData}
+          onClose={() => setShowReview(false)}
+          onOpenCompany={onOpenCompany}
+          onRescued={() => void load()}
+        />
+      )}
     </div>
   );
 }
