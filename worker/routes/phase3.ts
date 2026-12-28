@@ -1846,46 +1846,34 @@ phase3Router.post('/ai/read-card', async (c) => {
   };
 
   const models = [
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest',
     'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
-    'gemini-flash-latest',
-    'gemini-2.0-flash',
-    'gemini-1.5-flash',
   ];
   let geminiData: GeminiApiResponse | null = null;
   let modelUsed = '';
   let lastErrMsg = 'تعذر الاتصال بخدمة Gemini';
-  let all404 = true;
+  const attemptsLog: string[] = [];
 
   for (const model of models) {
     const attempt = await callGemini(model);
+    attemptsLog.push(`${model}:${attempt.status}`);
     if (attempt.ok && attempt.data) {
       geminiData = attempt.data;
       modelUsed = model;
-      all404 = false;
       break;
     }
     lastErrMsg = `خطأ Gemini (${attempt.status})`;
-    if (attempt.status === 429) {
-      all404 = false;
-      // Try next lighter/different Flash model if one quota bucket is hit
-      console.warn('Gemini 429 fallback:', model);
+    if (attempt.status === 429 || attempt.status === 404 || attempt.status === 400 || attempt.status === 500 || attempt.status === 503 || attempt.status === 504) {
+      console.warn('Gemini fallback:', model, attempt.status, (attempt.errText ?? '').slice(0, 180));
       continue;
     }
-    if (attempt.status !== 404) {
-      all404 = false;
-      console.warn('Gemini error:', model, attempt.status, (attempt.errText ?? '').slice(0, 200));
-      // Fall through to next model on transient 503/500/504 or schema 400
-      if (attempt.status === 400 || attempt.status === 500 || attempt.status === 503 || attempt.status === 504) {
-        continue;
-      }
-      break;
-    }
-    console.warn('Gemini 404 fallback:', model);
+    break;
   }
 
-  // Dynamic model discovery if all hardcoded names returned 404
-  if (!geminiData && all404) {
+  // Dynamic model discovery whenever hardcoded names didn't succeed
+  if (!geminiData) {
     try {
       const listRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
@@ -1896,10 +1884,12 @@ phase3Router.post('/ai/read-card', async (c) => {
           .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
           .map((m) => (m.name ?? '').replace(/^models\//, ''))
           .filter((n) => /flash/i.test(n) && !/(tts|image|embedding|audio|live|thinking|lite-preview)/i.test(n))
+          .filter((n) => !models.includes(n))
           .sort((a, b) => b.localeCompare(a));
 
-        for (const picked of candidates.slice(0, 3)) {
+        for (const picked of candidates.slice(0, 5)) {
           const attempt = await callGemini(picked);
+          attemptsLog.push(`${picked}:${attempt.status}`);
           if (attempt.ok && attempt.data) {
             geminiData = attempt.data;
             modelUsed = picked;
@@ -1907,15 +1897,20 @@ phase3Router.post('/ai/read-card', async (c) => {
           }
           lastErrMsg = `خطأ Gemini (${attempt.status})`;
         }
+      } else {
+        attemptsLog.push(`listModels:${listRes.status}`);
       }
     } catch {
-      // keep lastErrMsg
+      attemptsLog.push('listModels:exception');
     }
   }
 
   const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
   if (!rawText) {
-    return c.json({ error: `${lastErrMsg} — يمكنك استخدام «لصق نص (Live Text)»` }, 502);
+    return c.json(
+      { error: `${lastErrMsg} — يمكنك استخدام «لصق نص (Live Text)»`, attempts: attemptsLog },
+      502
+    );
   }
 
   let parsed: RawGeminiCardJson;
