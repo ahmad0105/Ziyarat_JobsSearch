@@ -1052,9 +1052,49 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
   const { id: companyId, contactId } = c.req.param();
   const body = await c.req.json<Record<string, unknown>>();
   const now = nowIso();
+  const db = c.env.DB;
+
+  const existing = await db
+    .prepare(`SELECT * FROM company_contacts WHERE id = ? AND company_id = ?`)
+    .bind(contactId, companyId)
+    .first<CompanyContact>();
+  if (!existing) {
+    return c.json({ error: 'جهة الاتصال غير موجودة' }, 404);
+  }
 
   const updates: string[] = [];
   const params: unknown[] = [];
+
+  let nextType: 'phone' | 'email' = existing.contact_type;
+  if ('contact_type' in body) {
+    nextType = body.contact_type === 'email' ? 'email' : 'phone';
+    updates.push(`contact_type = ?`);
+    params.push(nextType);
+  }
+
+  if ('value' in body) {
+    const rawVal = typeof body.value === 'string' ? body.value.trim() : '';
+    if (!rawVal) {
+      return c.json({ error: 'قيمة الرقم أو البريد الإلكتروني مطلوبة' }, 400);
+    }
+    if (nextType === 'phone') {
+      const normalized = normalizeSaudiPhone(rawVal);
+      if (!normalized) {
+        return c.json({ error: 'صيغة رقم الهاتف غير صحيحة' }, 400);
+      }
+      updates.push(`value = ?`, `phone_type = ?`);
+      params.push(normalized, classifySaudiPhone(normalized));
+    } else {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawVal)) {
+        return c.json({ error: 'صيغة البريد الإلكتروني غير صحيحة' }, 400);
+      }
+      updates.push(`value = ?`, `phone_type = ?`);
+      params.push(rawVal.toLowerCase(), null);
+    }
+  } else if ('contact_type' in body && nextType !== existing.contact_type) {
+    updates.push(`phone_type = ?`);
+    params.push(nextType === 'phone' ? classifySaudiPhone(existing.value) : null);
+  }
 
   if ('owner_name' in body) {
     updates.push(`owner_name = ?`);
@@ -1068,15 +1108,20 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
     updates.push(`linkedin_url = ?`);
     params.push(typeof body.linkedin_url === 'string' ? body.linkedin_url.trim() || null : null);
   }
+  if ('source_type' in body) {
+    updates.push(`source_type = ?`);
+    params.push(typeof body.source_type === 'string' ? body.source_type.trim() || 'manual' : 'manual');
+  }
   if ('warmth_tag' in body) {
     const wt = typeof body.warmth_tag === 'string' ? body.warmth_tag.trim() : '';
     const allowed = new Set(['champion', 'decision_maker', 'gatekeeper']);
     updates.push(`warmth_tag = ?`);
     params.push(allowed.has(wt) ? wt : null);
   }
+  const settingPrimary = 'is_primary' in body && Boolean(body.is_primary);
   if ('is_primary' in body) {
     updates.push(`is_primary = ?`);
-    params.push(body.is_primary ? 1 : 0);
+    params.push(settingPrimary ? 1 : 0);
   }
   if ('whatsapp_consent' in body) {
     const consent = body.whatsapp_consent ? 1 : 0;
@@ -1088,17 +1133,35 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
     params.push(now);
   }
 
-  if (updates.length === 0) return c.json({ ok: true });
+  if (updates.length === 0) return c.json({ ok: true, contact: existing });
   updates.push(`updated_at = ?`);
   params.push(now, contactId, companyId);
 
-  await c.env.DB.prepare(
-    `UPDATE company_contacts SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`
-  )
-    .bind(...params)
-    .run();
+  try {
+    const stmts: D1PreparedStatement[] = [];
+    if (settingPrimary) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE company_contacts SET is_primary = 0 WHERE company_id = ? AND contact_type = ? AND id != ?`
+          )
+          .bind(companyId, nextType, contactId)
+      );
+    }
+    stmts.push(
+      db
+        .prepare(`UPDATE company_contacts SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`)
+        .bind(...params)
+    );
+    await db.batch(stmts);
+  } catch {
+    return c.json({ error: 'جهة الاتصال هذه مسجلة بالفعل لهذه الشركة' }, 409);
+  }
 
-  const contact = await c.env.DB.prepare(`SELECT * FROM company_contacts WHERE id = ?`).bind(contactId).first<CompanyContact>();
+  const contact = await db
+    .prepare(`SELECT * FROM company_contacts WHERE id = ?`)
+    .bind(contactId)
+    .first<CompanyContact>();
   return c.json({ contact });
 });
 

@@ -11,6 +11,7 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Pencil,
   Phone,
   PhoneCall,
   Plus,
@@ -100,6 +101,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
     owner_role: '',
     linkedin_url: '',
     whatsapp_consent: false,
+  });
+
+  // Inline Edit Contact state
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [editCtForm, setEditCtForm] = useState({
+    contact_type: 'phone' as 'phone' | 'email',
+    value: '',
+    owner_name: '',
+    owner_role: '',
+    linkedin_url: '',
+    warmth_tag: '' as '' | 'champion' | 'decision_maker' | 'gatekeeper',
+    whatsapp_consent: false,
+    is_primary: false,
+    mark_verified: true,
   });
 
   // Editable overview fields with explicit Save button
@@ -359,6 +374,53 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       showToast(nextValue ? 'تم توثيق موافقة واتساب ✓' : 'تم إلغاء موافقة واتساب');
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'تعذر تحديث الموافقة');
+    }
+  };
+
+  const startEditContact = (ct: DetailData['contacts'][number]) => {
+    setEditingContactId(ct.id);
+    setEditCtForm({
+      contact_type: ct.contact_type,
+      value: ct.value,
+      owner_name: ct.owner_name ?? '',
+      owner_role: ct.owner_role ?? '',
+      linkedin_url: ct.linkedin_url ?? '',
+      warmth_tag: (ct.warmth_tag as '' | 'champion' | 'decision_maker' | 'gatekeeper') ?? '',
+      whatsapp_consent: ct.whatsapp_consent === 1,
+      is_primary: ct.is_primary === 1,
+      mark_verified: true,
+    });
+  };
+
+  const handleSaveEditContact = async () => {
+    if (!editingContactId || actionBusy) return;
+    if (!editCtForm.value.trim()) {
+      toastError('أدخل الرقم أو البريد الإلكتروني');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await apiFetch(`/api/companies/${companyId}/contacts/${editingContactId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          contact_type: editCtForm.contact_type,
+          value: editCtForm.value.trim(),
+          owner_name: editCtForm.owner_name.trim(),
+          owner_role: editCtForm.owner_role.trim(),
+          linkedin_url: editCtForm.linkedin_url.trim(),
+          warmth_tag: editCtForm.warmth_tag || null,
+          whatsapp_consent: editCtForm.contact_type === 'phone' ? editCtForm.whatsapp_consent : false,
+          is_primary: editCtForm.is_primary,
+          mark_verified: editCtForm.mark_verified,
+        }),
+      });
+      setEditingContactId(null);
+      await loadAll();
+      showToast('تم تحديث جهة الاتصال ✓');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'فشل تحديث جهة الاتصال');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -1095,83 +1157,271 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               <p className="text-xs text-stone-500 text-center py-3">لا توجد أرقام أو إيميلات مسجلة بعد.</p>
             ) : (
               <div className="divide-y divide-stone-100 dark:divide-stone-800">
-                {contacts.map((ct) => (
-                  <div key={ct.id} className="py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span dir="ltr" className="font-medium text-sm">{ct.value}</span>
-                        {ct.phone_type && (
-                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${PHONE_TYPE_LABELS[ct.phone_type].badge}`}>
-                            {PHONE_TYPE_LABELS[ct.phone_type].ar}
-                          </span>
-                        )}
-                        {ct.whatsapp_consent === 1 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                            موافقة واتساب ✓
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-x-2">
-                        <span>
-                          {ct.owner_name || 'عام'}{ct.owner_role ? ` (${ct.owner_role})` : ''}
-                          {ct.source_type ? ` · المصدر: ${ct.source_type}` : ''}
-                        </span>
-                        {ct.linkedin_url && (
-                          <a
-                            href={ct.linkedin_url.startsWith('http') ? ct.linkedin_url : `https://${ct.linkedin_url}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-sky-700 dark:text-sky-400 underline"
-                          >
-                            LinkedIn ↗
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {ct.contact_type === 'phone' && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleConsent(ct.id, ct.whatsapp_consent !== 1)}
-                          title={ct.whatsapp_consent === 1 ? 'إلغاء موافقة واتساب' : 'توثيق موافقة واتساب'}
-                          className={`touch-target px-2 rounded-xl text-[10px] font-bold border ${
-                            ct.whatsapp_consent === 1
-                              ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                              : 'border-stone-200 dark:border-stone-700 text-stone-500'
-                          }`}
-                        >
-                          {ct.whatsapp_consent === 1 ? 'موافقة ✓' : '+ موافقة'}
-                        </button>
-                      )}
-                      {ct.contact_type === 'phone' ? (
-                        <a
-                          href={`tel:${ct.value}`}
-                          className="touch-target w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center"
-                          aria-label="اتصال"
-                        >
-                          <Phone className="w-4 h-4" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => { setOutChannel('email'); setOutContactId(ct.id); setSubTab('outreach'); }}
-                          className="touch-target w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center"
-                          aria-label="إيميل"
-                        >
-                          <Mail className="w-4 h-4" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteContact(ct.id)}
-                        className="touch-target w-10 h-10 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center"
-                        aria-label="حذف جهة الاتصال"
+                {contacts.map((ct) => {
+                  const isEditing = editingContactId === ct.id;
+                  const editPreviewNorm =
+                    isEditing && editCtForm.contact_type === 'phone' && editCtForm.value
+                      ? normalizeSaudiPhone(editCtForm.value)
+                      : null;
+                  const editPreviewType = editPreviewNorm ? classifySaudiPhone(editPreviewNorm) : null;
+                  const warmthLabel =
+                    ct.warmth_tag === 'champion'
+                      ? 'داعم ★'
+                      : ct.warmth_tag === 'decision_maker'
+                        ? 'صاحب قرار'
+                        : ct.warmth_tag === 'gatekeeper'
+                          ? 'استقبال / بوابة'
+                          : null;
+
+                  if (isEditing) {
+                    return (
+                      <div
+                        key={ct.id}
+                        className="py-3 px-3 my-1 rounded-xl bg-stone-50 dark:bg-stone-950 border border-teal-300 dark:border-teal-800 space-y-2.5"
                       >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-teal-800 dark:text-teal-300">
+                            تعديل جهة الاتصال
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingContactId(null)}
+                            className="text-xs text-stone-500 hover:text-stone-700 dark:hover:text-stone-300 px-2 py-1"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <select
+                            value={editCtForm.contact_type}
+                            onChange={(e) =>
+                              setEditCtForm({
+                                ...editCtForm,
+                                contact_type: e.target.value === 'email' ? 'email' : 'phone',
+                              })
+                            }
+                            className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          >
+                            <option value="phone">رقم هاتف (+966)</option>
+                            <option value="email">بريد إلكتروني</option>
+                          </select>
+                          <input
+                            dir="ltr"
+                            value={editCtForm.value}
+                            onChange={(e) => setEditCtForm({ ...editCtForm, value: e.target.value })}
+                            placeholder={editCtForm.contact_type === 'phone' ? '+9665XXXXXXXX' : 'hr@company.sa'}
+                            className="w-full h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          />
+                        </div>
+
+                        {editPreviewType && (
+                          <div className="text-xs flex items-center gap-2">
+                            <span>التصنيف التلقائي:</span>
+                            <span className={`px-2 py-0.5 rounded font-medium ${PHONE_TYPE_LABELS[editPreviewType].badge}`}>
+                              {PHONE_TYPE_LABELS[editPreviewType].ar}
+                            </span>
+                            <span dir="ltr" className="text-stone-500">{editPreviewNorm}</span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            placeholder="اسم صاحب الرقم (مثلاً: أحمد العتيبي)"
+                            value={editCtForm.owner_name}
+                            onChange={(e) => setEditCtForm({ ...editCtForm, owner_name: e.target.value })}
+                            className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          />
+                          <input
+                            placeholder="المنصب (مثلاً: HR / CTO)"
+                            value={editCtForm.owner_role}
+                            onChange={(e) => setEditCtForm({ ...editCtForm, owner_role: e.target.value })}
+                            className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            dir="ltr"
+                            placeholder="رابط LinkedIn للشخص (اختياري)"
+                            value={editCtForm.linkedin_url}
+                            onChange={(e) => setEditCtForm({ ...editCtForm, linkedin_url: e.target.value })}
+                            className="w-full h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          />
+                          <select
+                            value={editCtForm.warmth_tag}
+                            onChange={(e) =>
+                              setEditCtForm({
+                                ...editCtForm,
+                                warmth_tag: e.target.value as '' | 'champion' | 'decision_maker' | 'gatekeeper',
+                              })
+                            }
+                            className="h-11 px-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm"
+                          >
+                            <option value="">دور الشخص: غير محدد</option>
+                            <option value="champion">داعم / يرشّحني (Champion)</option>
+                            <option value="decision_maker">صاحب قرار (CTO / HR Manager)</option>
+                            <option value="gatekeeper">استقبال / بوابة</option>
+                          </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                          {editCtForm.contact_type === 'phone' && (
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={editCtForm.whatsapp_consent}
+                                onChange={(e) =>
+                                  setEditCtForm({ ...editCtForm, whatsapp_consent: e.target.checked })
+                                }
+                                className="w-4 h-4 rounded"
+                              />
+                              <span>موافقة واتساب</span>
+                            </label>
+                          )}
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={editCtForm.is_primary}
+                              onChange={(e) =>
+                                setEditCtForm({ ...editCtForm, is_primary: e.target.checked })
+                              }
+                              className="w-4 h-4 rounded"
+                            />
+                            <span>تعيين كأساسي</span>
+                          </label>
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={editCtForm.mark_verified}
+                              onChange={(e) =>
+                                setEditCtForm({ ...editCtForm, mark_verified: e.target.checked })
+                              }
+                              className="w-4 h-4 rounded"
+                            />
+                            <span>تحديث تاريخ التحقق لليوم</span>
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={handleSaveEditContact}
+                            className="flex-1 touch-target rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium disabled:opacity-50"
+                          >
+                            {actionBusy ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => setEditingContactId(null)}
+                            className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-700 text-sm"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={ct.id} className="py-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span dir="ltr" className="font-medium text-sm">{ct.value}</span>
+                          {ct.phone_type && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${PHONE_TYPE_LABELS[ct.phone_type].badge}`}>
+                              {PHONE_TYPE_LABELS[ct.phone_type].ar}
+                            </span>
+                          )}
+                          {ct.is_primary === 1 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 font-medium">
+                              أساسي
+                            </span>
+                          )}
+                          {warmthLabel && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-medium">
+                              {warmthLabel}
+                            </span>
+                          )}
+                          {ct.whatsapp_consent === 1 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                              موافقة واتساب ✓
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-x-2">
+                          <span>
+                            {ct.owner_name || 'عام'}{ct.owner_role ? ` (${ct.owner_role})` : ''}
+                            {ct.source_type ? ` · المصدر: ${ct.source_type}` : ''}
+                          </span>
+                          {ct.linkedin_url && (
+                            <a
+                              href={ct.linkedin_url.startsWith('http') ? ct.linkedin_url : `https://${ct.linkedin_url}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-700 dark:text-sky-400 underline"
+                            >
+                              LinkedIn ↗
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {ct.contact_type === 'phone' && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleConsent(ct.id, ct.whatsapp_consent !== 1)}
+                            title={ct.whatsapp_consent === 1 ? 'إلغاء موافقة واتساب' : 'توثيق موافقة واتساب'}
+                            className={`touch-target px-2 rounded-xl text-[10px] font-bold border ${
+                              ct.whatsapp_consent === 1
+                                ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                : 'border-stone-200 dark:border-stone-700 text-stone-500'
+                            }`}
+                          >
+                            {ct.whatsapp_consent === 1 ? 'موافقة ✓' : '+ موافقة'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => startEditContact(ct)}
+                          aria-label="تعديل جهة الاتصال"
+                          title="تعديل المعلومات"
+                          className="touch-target w-10 h-10 rounded-xl bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-teal-50 dark:hover:bg-teal-950 hover:text-teal-700 dark:hover:text-teal-300 flex items-center justify-center"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        {ct.contact_type === 'phone' ? (
+                          <a
+                            href={`tel:${ct.value}`}
+                            className="touch-target w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center"
+                            aria-label="اتصال"
+                          >
+                            <Phone className="w-4 h-4" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => { setOutChannel('email'); setOutContactId(ct.id); setSubTab('outreach'); }}
+                            className="touch-target w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center"
+                            aria-label="إيميل"
+                          >
+                            <Mail className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteContact(ct.id)}
+                          className="touch-target w-10 h-10 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center"
+                          aria-label="حذف جهة الاتصال"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
