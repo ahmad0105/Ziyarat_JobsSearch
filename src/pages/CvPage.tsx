@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Bot, Copy, ExternalLink, Eye, FileText, RefreshCw, Share2, ShieldOff, Star, Trash2, Upload } from 'lucide-react';
+import { Bot, Copy, ExternalLink, Eye, FileText, QrCode, RefreshCw, Share2, ShieldOff, Star, Trash2, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useToast } from '../components/ToastConfirm';
-import type { CvVersion, CvViewRecord } from '../../shared/types';
+import { QrHandshakeModal } from '../components/QrHandshakeModal';
+import type { CvVersion, CvViewRecord, UserProfile } from '../../shared/types';
 import { formatRiyadhDateTime } from '../../shared/utils';
 
 export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void } = {}) {
@@ -16,6 +17,8 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
   const [openViewsId, setOpenViewsId] = useState<string | null>(null);
   const [viewsByCv, setViewsByCv] = useState<Record<string, CvViewRecord[]>>({});
   const [viewsLoadingId, setViewsLoadingId] = useState<string | null>(null);
+  const [qrCv, setQrCv] = useState<CvVersion | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -31,6 +34,9 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
 
   useEffect(() => {
     load();
+    apiFetch<{ profile: UserProfile }>('/api/settings')
+      .then((res) => setProfile(res.profile))
+      .catch(() => {});
   }, []);
 
   const handleUpload = async (file: File) => {
@@ -262,6 +268,14 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
                 )}
                 <button
                   type="button"
+                  onClick={() => setQrCv(cv)}
+                  className="touch-target px-3 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR فوري</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => toggleViews(cv.id)}
                   className={`touch-target px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 ${
                     openViewsId === cv.id
@@ -343,6 +357,14 @@ export function CvPage({ onOpenCompany }: { onOpenCompany?: (id: string) => void
             </div>
           ))}
         </div>
+      )}
+
+      {qrCv && (
+        <QrHandshakeModal
+          onClose={() => setQrCv(null)}
+          profile={profile}
+          cv={qrCv}
+        />
       )}
     </div>
   );

@@ -526,17 +526,61 @@ companiesRouter.post('/import-chunk', async (c) => {
   const db = c.env.DB;
   const now = nowIso();
 
-  // Lookup existing companies by source_id in one query
+  // Lookup existing companies by source_id, then fallback to cr_number / non-shared domain (prevents manual dupes!)
+  const SHARED_HOSTS = new Set([
+    'linkedin.com', 'facebook.com', 'instagram.com', 'twitter.com', 'x.com',
+    'youtube.com', 'tiktok.com', 'google.com', 'maps.google.com', 'goo.gl',
+    'github.com', 'gitlab.com', 'linktr.ee', 'wa.me', 'api.whatsapp.com',
+  ]);
+  const isSharedDom = (d: string | null) => {
+    if (!d) return true;
+    const clean = d.replace(/^www\./, '').toLowerCase();
+    return SHARED_HOSTS.has(clean) || Array.from(SHARED_HOSTS).some((h) => clean.endsWith(`.${h}`));
+  };
+
   const sourceIds = rows.map((r) => (r.source_id || '').trim()).filter(Boolean);
+  const crNums = rows.map((r) => (r.cr_number || '').trim()).filter(Boolean);
+  const doms = rows
+    .map((r) => extractDomain(splitMulti(r.websites)[0] ?? null))
+    .filter((d): d is string => Boolean(d && !isSharedDom(d)));
+
   const existingMap = new Map<string, Company>();
+  const existingByCr = new Map<string, Company>();
+  const existingByDom = new Map<string, Company>();
+
+  const lookupStmts: D1PreparedStatement[] = [];
   if (sourceIds.length > 0) {
-    const placeholders = sourceIds.map(() => '?').join(',');
-    const existingRes = await db
-      .prepare(`SELECT * FROM companies WHERE source_id IN (${placeholders})`)
-      .bind(...sourceIds)
-      .all<Company>();
-    for (const row of existingRes.results) {
-      if (row.source_id) existingMap.set(row.source_id, row);
+    lookupStmts.push(
+      db.prepare(`SELECT * FROM companies WHERE source_id IN (${sourceIds.map(() => '?').join(',')})`).bind(...sourceIds)
+    );
+  }
+  if (crNums.length > 0) {
+    lookupStmts.push(
+      db.prepare(`SELECT * FROM companies WHERE cr_number IN (${crNums.map(() => '?').join(',')})`).bind(...crNums)
+    );
+  }
+  if (doms.length > 0) {
+    lookupStmts.push(
+      db.prepare(`SELECT * FROM companies WHERE domain IN (${doms.map(() => '?').join(',')})`).bind(...doms)
+    );
+  }
+  if (lookupStmts.length > 0) {
+    const resList = await db.batch(lookupStmts);
+    let idx = 0;
+    if (sourceIds.length > 0) {
+      for (const row of resList[idx++].results as unknown as Company[]) {
+        if (row.source_id) existingMap.set(row.source_id, row);
+      }
+    }
+    if (crNums.length > 0) {
+      for (const row of resList[idx++].results as unknown as Company[]) {
+        if (row.cr_number) existingByCr.set(row.cr_number, row);
+      }
+    }
+    if (doms.length > 0) {
+      for (const row of resList[idx++].results as unknown as Company[]) {
+        if (row.domain && !isSharedDom(row.domain)) existingByDom.set(row.domain, row);
+      }
     }
   }
 
@@ -590,7 +634,10 @@ companiesRouter.post('/import-chunk', async (c) => {
     const nameEn = !isArabicName ? name : null;
     const nameNorm = normalizeText(name);
 
-    const existing = sourceId ? existingMap.get(sourceId) : undefined;
+    const existing =
+      (sourceId ? existingMap.get(sourceId) : undefined) ??
+      (crNumber ? existingByCr.get(crNumber) : undefined) ??
+      (domain && !isSharedDom(domain) ? existingByDom.get(domain) : undefined);
     let companyId: string;
 
     if (existing) {
@@ -802,7 +849,7 @@ companiesRouter.patch('/:id', async (c) => {
     'lat', 'lng', 'coords_source', 'website', 'has_developers',
     'pipeline_status', 'hiring_stage', 'access_type', 'work_hours',
     'careers_url', 'application_url', 'referred_by', 'detected_tech_stack',
-    'hiring_signal', 'hub_building',
+    'hiring_signal', 'hub_building', 'floor_suite',
     'fit_score', 'score_reason', 'ats_platform', 'linkedin_url',
     'whatsapp_url', 'has_mobile_app', 'engineering_proof',
     'do_not_contact', 'notes', 'next_follow_up_at', 'last_verified',
@@ -972,6 +1019,12 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
   if ('linkedin_url' in body) {
     updates.push(`linkedin_url = ?`);
     params.push(typeof body.linkedin_url === 'string' ? body.linkedin_url.trim() || null : null);
+  }
+  if ('warmth_tag' in body) {
+    const wt = typeof body.warmth_tag === 'string' ? body.warmth_tag.trim() : '';
+    const allowed = new Set(['champion', 'decision_maker', 'gatekeeper']);
+    updates.push(`warmth_tag = ?`);
+    params.push(allowed.has(wt) ? wt : null);
   }
   if ('is_primary' in body) {
     updates.push(`is_primary = ?`);

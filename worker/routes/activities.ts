@@ -45,6 +45,7 @@ activitiesRouter.get('/today', async (c) => {
     dailyProgressRes,
     targetsRes,
     missingNextRes,
+    hotCvViewsRes,
   ] = await db.batch([
     db
       .prepare(
@@ -116,6 +117,32 @@ activitiesRouter.get('/today', async (c) => {
          AND COALESCE(hiring_stage, 'none') NOT IN ('rejected', 'dormant', 'hired')
          AND next_follow_up_at IS NULL`
     ),
+    db
+      .prepare(
+        `SELECT
+          c.id,
+          c.name_display,
+          c.company_class,
+          c.district,
+          c.pipeline_status,
+          c.fit_score,
+          COUNT(v.id) AS view_count,
+          MAX(v.viewed_at) AS last_viewed_at,
+          (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
+           ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) AS primary_phone
+         FROM cv_views v
+         JOIN companies c ON c.id = v.company_id
+         WHERE v.is_bot = 0
+           AND v.company_id IS NOT NULL
+           AND v.viewed_at >= ?
+           AND c.company_class != 'excluded'
+           AND c.do_not_contact = 0
+         GROUP BY c.id
+         HAVING MAX(v.viewed_at) > COALESCE(c.last_contact_at, '')
+         ORDER BY MAX(v.viewed_at) DESC
+         LIMIT 10`
+      )
+      .bind(new Date(Date.now() - 14 * 86400 * 1000).toISOString()),
   ]);
 
   let dailyTargets = { calls: 10, visits: 3, followups: 5 };
@@ -127,6 +154,7 @@ activitiesRouter.get('/today', async (c) => {
   }
 
   return c.json({
+    hotCvViews: hotCvViewsRes.results,
     dueFollowUps: followUpsRes.results,
     scheduledVisits: scheduledRes.results,
     upcomingInterviews: interviewsRes.results,
@@ -364,7 +392,10 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
   }
 
   const db = c.env.DB;
-  const company = await db.prepare(`SELECT id FROM companies WHERE id = ?`).bind(companyId).first();
+  const company = await db
+    .prepare(`SELECT id, detected_tech_stack FROM companies WHERE id = ?`)
+    .bind(companyId)
+    .first<{ id: string; detected_tech_stack: string | null }>();
   if (!company) return c.json({ error: 'الشركة غير موجودة' }, 404);
 
   const id = crypto.randomUUID();
@@ -376,6 +407,18 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
   const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
   const followUpDate = typeof body.follow_up_date === 'string' && body.follow_up_date.trim() ? body.follow_up_date.trim() : null;
   const visitedAt = typeof body.visited_at === 'string' && body.visited_at ? body.visited_at : now;
+
+  // Merge newly discovered visit tech stack into company.detected_tech_stack without losing existing tags
+  let nextDetectedStack = company.detected_tech_stack;
+  if (techStack) {
+    const existingSet = new Map<string, string>();
+    for (const item of `${company.detected_tech_stack ?? ''},${techStack}`.split(/[,،]/)) {
+      const clean = item.trim();
+      if (!clean) continue;
+      if (!existingSet.has(clean.toLowerCase())) existingSet.set(clean.toLowerCase(), clean);
+    }
+    nextDetectedStack = Array.from(existingSet.values()).join(', ') || null;
+  }
 
   const nextStatus = followUpDate ? 'follow_up' : 'visited';
 
@@ -392,6 +435,7 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
       .prepare(
         `UPDATE companies SET
           pipeline_status = ?,
+          detected_tech_stack = ?,
           last_contact_at = ?,
           next_follow_up_at = CASE
             WHEN ? IS NOT NULL THEN ?
@@ -401,7 +445,7 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, visitedAt, followUpDate, followUpDate, now, now, companyId),
+      .bind(nextStatus, nextDetectedStack, visitedAt, followUpDate, followUpDate, now, now, companyId),
   ]);
 
   return c.json({ id, pipeline_status: nextStatus }, 201);

@@ -15,6 +15,10 @@ const TEMPLATE_VARS = [
   { key: '{github}', label: 'GitHub' },
   { key: '{linkedin}', label: 'LinkedIn' },
   { key: '{phone}', label: 'جوالي' },
+  { key: '{tech_stack}', label: 'التقنيات' },
+  { key: '{district}', label: 'الحي' },
+  { key: '{hub_building}', label: 'البرج' },
+  { key: '{referred_by}', label: 'الترشيح' },
 ];
 
 const STAGE_LABELS: Record<TemplateStage, string> = {

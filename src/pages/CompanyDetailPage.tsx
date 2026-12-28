@@ -16,11 +16,13 @@ import {
   Phone,
   PhoneCall,
   Plus,
+  QrCode,
   Search,
   Share2,
   Trash2,
   Video,
 } from 'lucide-react';
+import { QrHandshakeModal } from '../components/QrHandshakeModal';
 import {
   apiFetch,
   clearDraft,
@@ -151,6 +153,7 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   const [infoDirty, setInfoDirty] = useState(false);
   const [infoSaving, setInfoSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [showQr, setShowQr] = useState(false);
 
   // Call form (draft preserved offline)
   const [callForm, setCallForm] = useState(() =>
@@ -255,11 +258,23 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       const firstMobile =
         detail.contacts.find((c) => c.contact_type === 'phone' && c.phone_type === 'mobile') ??
         detail.contacts.find((c) => c.contact_type === 'phone');
+      const firstEmail = detail.contacts.find((c) => c.contact_type === 'email');
       if (firstMobile) {
         setCallForm((f) => ({ ...f, contact_id: f.contact_id || firstMobile.id }));
         setOutContactId((cur) => cur || firstMobile.id);
         if (firstMobile.owner_name) setOutContactName((cur) => cur || firstMobile.owner_name || '');
+      } else if (firstEmail) {
+        // Auto-select Email when company has no phone number
+        setOutChannel('email');
+        setOutContactId((cur) => cur || firstEmail.id);
+        if (firstEmail.owner_name) setOutContactName((cur) => cur || firstEmail.owner_name || '');
       }
+      // Fallback recipient name from last visit/call person if still empty
+      const lastPerson =
+        detail.visits.find((v) => v.met_person?.trim())?.met_person ??
+        detail.calls.find((cl) => cl.contact_person?.trim())?.contact_person ??
+        '';
+      if (lastPerson) setOutContactName((cur) => cur || lastPerson);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات الشركة');
     } finally {
@@ -293,6 +308,10 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       github: profile?.github ?? '',
       linkedin: profile?.linkedin ?? '',
       phone: profile?.phone ?? '',
+      tech_stack: data.company.detected_tech_stack ?? '',
+      district: data.company.district ?? '',
+      hub_building: data.company.hub_building ?? '',
+      referred_by: data.company.referred_by ?? '',
     };
     const renderedBody = renderTemplate(tpl.body, vars);
     const renderedSubj = tpl.subject ? renderTemplate(tpl.subject, vars) : { text: '', missingVars: [] };
@@ -373,6 +392,48 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
       showToast('تم حذف جهة الاتصال ✓');
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'فشل حذف جهة الاتصال');
+    }
+  };
+
+  const handleToggleConsent = async (contactId: string, nextValue: boolean) => {
+    try {
+      await apiFetch(`/api/companies/${companyId}/contacts/${contactId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ whatsapp_consent: nextValue }),
+      });
+      await loadAll();
+      showToast(nextValue ? 'تم توثيق موافقة واتساب ✓' : 'تم إلغاء موافقة واتساب');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر تحديث الموافقة');
+    }
+  };
+
+  const handleCopyAndLogOutreach = async () => {
+    if (!data || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await navigator.clipboard.writeText(outBody);
+      const ct = data.contacts.find((x) => x.id === outContactId);
+      await apiFetchWithOfflineQueue(`/api/companies/${companyId}/messages`, {
+        method: 'POST',
+        offlineLabel: 'نسخ وتسجيل رسالة',
+        body: JSON.stringify({
+          contact_id: ct?.id ?? null,
+          channel: outChannel,
+          recipient: ct?.value ?? data.company.name_display,
+          template_id: outTemplateId || null,
+          cv_id: outCvId || null,
+          subject: outChannel === 'email' ? outSubject : null,
+          body: outBody,
+          consent_present: ct?.whatsapp_consent === 1,
+        }),
+      });
+      await loadAll();
+      showToast('تم نسخ الرسالة وتسجيلها في السجل ✓');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر النسخ أو التسجيل');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -663,6 +724,14 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               <span>اتجاهات Google Maps</span>
             </a>
           )}
+          <button
+            type="button"
+            onClick={() => setShowQr(true)}
+            className="touch-target px-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 text-xs font-bold inline-flex items-center gap-1.5"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>بطاقتي QR</span>
+          </button>
           <button
             type="button"
             onClick={handleSaveMyLocation}
@@ -1094,6 +1163,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {ct.contact_type === 'phone' && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleConsent(ct.id, ct.whatsapp_consent !== 1)}
+                          title={ct.whatsapp_consent === 1 ? 'إلغاء موافقة واتساب' : 'توثيق موافقة واتساب'}
+                          className={`touch-target px-2 rounded-xl text-[10px] font-bold border ${
+                            ct.whatsapp_consent === 1
+                              ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                              : 'border-stone-200 dark:border-stone-700 text-stone-500'
+                          }`}
+                        >
+                          {ct.whatsapp_consent === 1 ? 'موافقة ✓' : '+ موافقة'}
+                        </button>
+                      )}
                       {ct.contact_type === 'phone' ? (
                         <a
                           href={`tel:${ct.value}`}
@@ -1887,12 +1970,26 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input
-              placeholder="اسم المستلم {contact_name} (مثلاً: فريق التوظيف)"
-              value={outContactName}
-              onChange={(e) => setOutContactName(e.target.value)}
-              className="h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
-            />
+            <div className="space-y-1.5">
+              <input
+                placeholder="اسم المستلم {contact_name} (مثلاً: فريق التوظيف)"
+                value={outContactName}
+                onChange={(e) => setOutContactName(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
+              />
+              <div className="flex gap-1.5">
+                {['فريق التوظيف', 'Hiring Team'].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setOutContactName(chip)}
+                    className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-[11px] hover:bg-teal-100 dark:hover:bg-teal-900"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
             <input
               placeholder="النشاط {activity}"
               value={outActivity}
@@ -1902,9 +1999,18 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
           </div>
 
           {outChannel === 'whatsapp' && selectedOutContact && selectedOutContact.whatsapp_consent !== 1 && (
-            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>تنبيه: لم تُسجّل موافقة واتساب لهذا الرقم بعد. يفضّل الاتصال أولاً أو توثيق الموافقة.</span>
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>تنبيه: لم تُسجّل موافقة واتساب لهذا الرقم بعد. يفضّل الاتصال أولاً أو توثيق الموافقة.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleToggleConsent(selectedOutContact.id, true)}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[11px] shrink-0"
+              >
+                توثيق الموافقة الآن ✓
+              </button>
             </div>
           )}
 
@@ -1945,6 +2051,14 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
                   ? 'فتح واتساب وتسجيل الرسالة'
                   : 'فتح الإيميل وتسجيل الرسالة'}
             </button>
+            <button
+              type="button"
+              disabled={actionBusy || !outBody.trim()}
+              onClick={handleCopyAndLogOutreach}
+              className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              نسخ وتسجيل
+            </button>
             {outCvId && (
               <button
                 type="button"
@@ -1956,7 +2070,48 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
               </button>
             )}
           </div>
+
+          {/* 3-7-14 Follow-up Cadence Quick Chips */}
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-stone-500">
+            <span>جدولة متابعة بعد الإرسال:</span>
+            {[
+              { label: '+3 أيام (متابعة 1)', days: 3 },
+              { label: '+7 أيام (متابعة 2)', days: 7 },
+              { label: '+14 يوم (متابعة أخيرة)', days: 14 },
+            ].map((cad) => (
+              <button
+                key={cad.days}
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
+                      method: 'POST',
+                      offlineLabel: `جدولة متابعة +${cad.days} يوم`,
+                      body: JSON.stringify({ days: cad.days }),
+                    });
+                    showToast(`تمت جدولة المتابعة بعد ${cad.days} أيام ✓`);
+                    await loadAll();
+                  } catch (err) {
+                    toastError(err instanceof Error ? err.message : 'تعذرت الجدولة');
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 hover:bg-teal-100 dark:hover:bg-teal-900 font-medium"
+              >
+                {cad.label}
+              </button>
+            ))}
+          </div>
         </div>
+      )}
+
+      {showQr && (
+        <QrHandshakeModal
+          onClose={() => setShowQr(false)}
+          profile={profile}
+          cv={cvs.find((x) => x.id === outCvId && x.is_revoked === 0) ?? cvs.find((x) => x.is_default === 1 && x.is_revoked === 0) ?? cvs.find((x) => x.is_revoked === 0) ?? null}
+          companyId={companyId}
+          companyName={company.name_display}
+        />
       )}
     </div>
   );

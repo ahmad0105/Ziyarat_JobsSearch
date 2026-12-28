@@ -43,6 +43,7 @@ export interface CompanyContact {
   owner_name: string | null;
   owner_role: string | null;
   linkedin_url?: string | null;
+  warmth_tag?: 'champion' | 'decision_maker' | 'gatekeeper' | null;
   is_primary: number;
   whatsapp_consent: number;
   whatsapp_consent_at: string | null;
@@ -86,6 +87,7 @@ export interface Company {
   detected_tech_stack?: string | null;
   hiring_signal?: HiringSignal;
   hub_building?: string | null;
+  floor_suite?: string | null;
   fit_score?: number | null;
   score_reason?: string | null;
   ats_platform?: string | null;

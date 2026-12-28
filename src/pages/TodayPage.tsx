@@ -34,6 +34,17 @@ import {
 import type { DailyTargets, InterviewRecord } from '../../shared/types';
 
 interface TodayData {
+  hotCvViews?: {
+    id: string;
+    name_display: string;
+    company_class: string;
+    district: string | null;
+    pipeline_status: string;
+    fit_score: number | null;
+    view_count: number;
+    last_viewed_at: string;
+    primary_phone: string | null;
+  }[];
   dueFollowUps: {
     id: string;
     name_display: string;
@@ -210,6 +221,57 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
+      )}
+
+      {/* 🔥 HOT CV-View Alerts (Recruiters who opened your CV and haven't been followed up!) */}
+      {!loading && (data?.hotCvViews?.length ?? 0) > 0 && (
+        <section className="rounded-2xl bg-gradient-to-l from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/30 border-2 border-amber-400/80 dark:border-amber-700 p-4 space-y-2.5 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-bold text-sm text-amber-900 dark:text-amber-200">
+              🔥 فرص ساخنة — فتحوا رابط سيرتك الذاتية!
+            </h3>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-200">
+              {data?.hotCvViews?.length}
+            </span>
+          </div>
+          <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+            هذه الشركات فتحت سيرتك الذاتية خلال آخر 14 يوماً ولم تتواصل معها بعد الفتح — أفضل وقت للمتابعة الآن!
+          </p>
+          <div className="space-y-2">
+            {data?.hotCvViews?.map((hv) => (
+              <div
+                key={hv.id}
+                className="p-3 rounded-xl bg-white dark:bg-stone-900 border border-amber-200 dark:border-amber-900/60 flex flex-wrap items-center justify-between gap-2"
+              >
+                <button type="button" onClick={() => onOpenCompany(hv.id)} className="text-right min-w-0 flex-1">
+                  <div className="font-bold text-sm truncate">{hv.name_display}</div>
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                    {hv.view_count > 1 ? `${hv.view_count} فتحات بشرية` : 'فتحة بشرية واحدة'} · آخر فتح: {formatRiyadhDateTime(hv.last_viewed_at)}
+                    {hv.district ? ` · حي ${hv.district}` : ''}
+                  </div>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  {hv.primary_phone && (
+                    <a
+                      href={`tel:${hv.primary_phone}`}
+                      className="touch-target px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>اتصال</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenCompany(hv.id)}
+                    className="touch-target px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                  >
+                    متابعة الآن
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Launch Readiness Checklist (auto-hides once all items are done) */}

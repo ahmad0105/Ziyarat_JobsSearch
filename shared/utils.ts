@@ -140,14 +140,21 @@ export interface TemplateVars {
   github?: string;
   linkedin?: string;
   phone?: string;
+  tech_stack?: string;
+  district?: string;
+  hub_building?: string;
+  referred_by?: string;
 }
+
+const TEMPLATE_VAR_RE =
+  /\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone|tech_stack|district|hub_building|referred_by)\}/g;
 
 export function renderTemplate(
   template: string,
   vars: TemplateVars
 ): { text: string; missingVars: string[] } {
   const usedKeys = new Set<string>();
-  const matches = template.matchAll(/\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/g);
+  const matches = template.matchAll(TEMPLATE_VAR_RE);
   for (const m of matches) {
     usedKeys.add(m[1]);
   }
@@ -157,7 +164,7 @@ export function renderTemplate(
     if (!val) missingVars.push(key);
   }
   const text = template.replace(
-    /\{(contact_name|company_name|activity|my_name|cv_link|github|linkedin|phone)\}/g,
+    TEMPLATE_VAR_RE,
     (_, key: keyof TemplateVars) => (vars[key] ?? '').trim() || `{${key}}`
   );
   return { text, missingVars };
