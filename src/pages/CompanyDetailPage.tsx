@@ -73,6 +73,7 @@ import {
   renderTemplate,
 } from '../../shared/utils';
 import { CompanyPhase3Tools } from '../components/CompanyPhase3Tools';
+import type { CardApplyPayload } from '../lib/cardParser';
 
 interface CompanyDetailPageProps {
   companyId: string;
@@ -525,6 +526,60 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
       toastError(err instanceof Error ? err.message : 'تعذر ضغط الصورة');
     } finally {
       setPhotoBusy(false);
+    }
+  };
+
+  const handleApplyCardScan = async (payload: CardApplyPayload) => {
+    // 1. Fill Visit Form fields
+    setVisitForm((prev) => ({
+      ...prev,
+      met_person: payload.met_person || prev.met_person,
+      met_role: payload.met_role || prev.met_role,
+      notes: payload.extra_notes
+        ? prev.notes.trim()
+          ? `${prev.notes.trim()}\n${payload.extra_notes}`
+          : payload.extra_notes
+        : prev.notes,
+    }));
+
+    // 2. Save selected new contacts to D1 (or offline queue)
+    let needsReload = false;
+    for (const ct of payload.contactsToAdd) {
+      try {
+        await apiFetchWithOfflineQueue(`/api/companies/${companyId}/contacts`, {
+          method: 'POST',
+          offlineLabel: `جهة اتصال من كرت: ${ct.value}`,
+          body: JSON.stringify({
+            contact_type: ct.contact_type,
+            value: ct.value,
+            owner_name: ct.owner_name ?? null,
+            owner_role: ct.owner_role ?? null,
+            linkedin_url: ct.linkedin_url ?? null,
+            source_type: 'card_scan',
+          }),
+        });
+        needsReload = true;
+      } catch (err) {
+        // Ignore duplicate contact errors (409) gracefully
+        const msg = err instanceof Error ? err.message : '';
+        if (!msg.includes('موجود')) throw err;
+      }
+    }
+
+    // 3. Patch company office / doorplate fields if selected
+    const companyPatch: Partial<Company> = {};
+    if (payload.floor_suite) companyPatch.floor_suite = payload.floor_suite;
+    if (payload.work_hours) companyPatch.work_hours = payload.work_hours;
+    if (payload.website && !data?.company.website) companyPatch.website = payload.website;
+    if (payload.linkedin_url && !data?.company.linkedin_url) companyPatch.linkedin_url = payload.linkedin_url;
+
+    if (Object.keys(companyPatch).length > 0) {
+      await patchCompany(companyPatch);
+      needsReload = false; // patchCompany already reloads
+    }
+
+    if (needsReload) {
+      await loadAll();
     }
   };
 
@@ -1684,10 +1739,12 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
         <VisitTab
           visitForm={visitForm}
           setVisitForm={setVisitForm}
+          existingContacts={contacts}
           actionBusy={actionBusy}
           photoBusy={photoBusy}
           onPhotoUpload={handlePhotoUpload}
           onPreviewPhoto={(src) => setLightboxPhoto(src)}
+          onApplyCardScan={handleApplyCardScan}
           onLogVisit={handleLogVisit}
         />
       )}

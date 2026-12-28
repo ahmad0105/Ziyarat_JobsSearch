@@ -7,6 +7,7 @@ export interface WorkerEnv {
   CF_ACCESS_AUD?: string;
   ALLOWED_EMAIL?: string;
   GOOGLE_PLACES_API_KEY?: string;
+  GEMINI_API_KEY?: string;
 }
 
 interface JwkKey extends JsonWebKey {

@@ -4,6 +4,8 @@ import { addSaudiBusinessDaysIso } from '../../../shared/saudiCalendar';
 import type { CallOutcome, Company, CompanyContact, VisitOutcome } from '../../../shared/types';
 import { CALL_OUTCOME_LABELS, COMMON_TECH_STACKS, VISIT_OUTCOME_LABELS, getRiyadhTodayDateStr } from '../../../shared/utils';
 import type { CallFormState, VisitFormState } from './types';
+import { CardScannerPanel } from './CardScannerPanel';
+import type { CardApplyPayload } from '../../lib/cardParser';
 
 interface CallTabProps {
   company: Company;
@@ -147,20 +149,24 @@ export function CallTab({
 interface VisitTabProps {
   visitForm: VisitFormState;
   setVisitForm: React.Dispatch<React.SetStateAction<VisitFormState>>;
+  existingContacts: CompanyContact[];
   actionBusy: boolean;
   photoBusy?: boolean;
   onPhotoUpload: (file: File) => void;
   onPreviewPhoto?: (src: string) => void;
+  onApplyCardScan: (payload: CardApplyPayload) => Promise<void>;
   onLogVisit: () => void;
 }
 
 export function VisitTab({
   visitForm,
   setVisitForm,
+  existingContacts,
   actionBusy,
   photoBusy = false,
   onPhotoUpload,
   onPreviewPhoto,
+  onApplyCardScan,
   onLogVisit,
 }: VisitTabProps) {
   return (
@@ -349,6 +355,13 @@ export function VisitTab({
           </div>
         )}
       </div>
+
+      {/* Hybrid AI (Gemini Flash) + Offline Live Text / Google Lens Card & Doorplate Scanner */}
+      <CardScannerPanel
+        photoData={visitForm.photo_data}
+        existingContacts={existingContacts}
+        onApply={onApplyCardScan}
+      />
 
       <button
         type="button"

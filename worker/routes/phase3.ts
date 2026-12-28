@@ -13,6 +13,7 @@ export const phase3Router = new Hono<{ Bindings: WorkerEnv }>();
 const QUOTA_LIMITS = {
   places_text_search: { daily: 30, monthly: null as number | null },
   places_details: { daily: 30, monthly: 900 },
+  gemini_card_scan: { daily: 25, monthly: 500 },
 } as const;
 
 type QuotaSku = keyof typeof QUOTA_LIMITS;
@@ -1708,5 +1709,241 @@ phase3Router.post('/dedup/merge', async (c) => {
     contacts_copied: contactsCopied,
     contacts_enriched: contactsEnriched,
     company: updatedKeep,
+  });
+});
+
+// ============================================================================
+// Gemini Flash AI — Business Card & Office Doorplate Reader (Zero-Hallucination)
+// ============================================================================
+
+function toWesternDigits(input: string): string {
+  return input
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+function cleanStr(val: unknown, maxLen = 180): string | null {
+  if (typeof val !== 'string') return null;
+  const s = val.trim().replace(/\s+/g, ' ');
+  if (!s || s.toLowerCase() === 'null' || s.toLowerCase() === 'none' || s === '-') return null;
+  return s.slice(0, maxLen);
+}
+
+interface RawGeminiCardJson {
+  card_type?: string;
+  confidence?: string;
+  person_name?: string | null;
+  person_role?: string | null;
+  company_name?: string | null;
+  phones?: string[] | null;
+  emails?: string[] | null;
+  website?: string | null;
+  linkedin_url?: string | null;
+  floor_suite?: string | null;
+  work_hours?: string | null;
+  extra_notes?: string | null;
+}
+
+const GEMINI_CARD_PROMPT = `You are a precision OCR & structured data extractor for Saudi Arabian (Jeddah) business cards and company office doorplates/plaques.
+Read the attached image carefully (Arabic and/or English).
+STRICT RULES:
+1. Extract ONLY text that is literally visible and legible in the image. NEVER guess, invent, or autocomplete missing characters or numbers.
+2. If a field is not present or illegible, return null (or empty array [] for phones/emails).
+3. Convert Arabic-Indic numerals (٠١٢٣٤٥٦٧٨٩) in phone numbers to standard ASCII digits (0-9). Preserve country code or leading 0 exactly as printed.
+4. Distinguish between:
+   - "business_card": a personal contact card with a person's name/title/phone/email.
+   - "doorplate": an office door sign, tower directory plaque, reception sign, or working-hours plaque (extract company_name, floor_suite like "الدور 4 - مكتب 402" or "Floor 4, Suite 402", and work_hours).
+   - "other": anything else.
+5. Keep person_name and person_role in their original language as printed.
+6. Put any other useful printed info (extension number, branch name, department, P.O. Box, CR number) into extra_notes.`;
+
+const GEMINI_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    card_type: { type: 'STRING', enum: ['business_card', 'doorplate', 'other'] },
+    confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+    person_name: { type: 'STRING', nullable: true },
+    person_role: { type: 'STRING', nullable: true },
+    company_name: { type: 'STRING', nullable: true },
+    phones: { type: 'ARRAY', items: { type: 'STRING' } },
+    emails: { type: 'ARRAY', items: { type: 'STRING' } },
+    website: { type: 'STRING', nullable: true },
+    linkedin_url: { type: 'STRING', nullable: true },
+    floor_suite: { type: 'STRING', nullable: true },
+    work_hours: { type: 'STRING', nullable: true },
+    extra_notes: { type: 'STRING', nullable: true },
+  },
+  required: ['card_type', 'confidence', 'phones', 'emails'],
+};
+
+phase3Router.post('/ai/read-card', async (c) => {
+  const apiKey = c.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json(
+      {
+        error: 'مفتاح GEMINI_API_KEY غير مضبوط بعد — يمكنك استخدام «لصق نص (Live Text)» مجاناً الآن',
+        code: 'NO_GEMINI_KEY',
+      },
+      503
+    );
+  }
+
+  const body = await c.req.json<{ photo_data?: string }>();
+  const dataUrl = typeof body?.photo_data === 'string' ? body.photo_data.trim() : '';
+  const match = dataUrl.match(/^data:(image\/(?:webp|jpeg|jpg|png));base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match || dataUrl.length > 310_000) {
+    return c.json({ error: 'صيغة الصورة غير صالحة أو حجمها يتجاوز الحد المسموح' }, 400);
+  }
+
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const base64Data = match[2].replace(/\s+/g, '');
+
+  const allowed = await consumeQuota(c.env.DB, 'gemini_card_scan');
+  if (!allowed) {
+    return c.json(
+      {
+        error: 'تم بلوغ الحد اليومي لقراءة الكروت بالذكاء الاصطناعي (25 صورة/يوم) — يمكنك استخدام «لصق نص (Live Text)»',
+        code: 'QUOTA_REACHED',
+      },
+      429
+    );
+  }
+
+  interface GeminiApiResponse {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  }
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  let geminiData: GeminiApiResponse | null = null;
+  let lastErrMsg = 'تعذر الاتصال بخدمة Gemini';
+
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: GEMINI_CARD_PROMPT },
+              { inline_data: { mime_type: mimeType, data: base64Data } },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: GEMINI_RESPONSE_SCHEMA,
+        },
+      }),
+    });
+
+    if (res.ok) {
+      geminiData = (await res.json()) as GeminiApiResponse;
+      break;
+    }
+
+    const errText = await res.text().catch(() => '');
+    lastErrMsg = `خطأ Gemini (${res.status})`;
+    if (res.status === 404 || res.status === 400) {
+      // Try fallback model
+      console.warn('Gemini model fallback:', model, res.status, errText.slice(0, 200));
+      continue;
+    }
+    if (res.status === 429) {
+      return c.json(
+        { error: 'تم بلوغ حد الطلبات المجاني في Gemini حالياً — جرّب بعد دقيقة أو استخدم «لصق نص (Live Text)»', code: 'GEMINI_RATE_LIMIT' },
+        429
+      );
+    }
+    break;
+  }
+
+  const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  if (!rawText) {
+    return c.json({ error: `${lastErrMsg} — يمكنك استخدام «لصق نص (Live Text)»` }, 502);
+  }
+
+  let parsed: RawGeminiCardJson;
+  try {
+    parsed = JSON.parse(rawText) as RawGeminiCardJson;
+  } catch {
+    const jsonSlice = rawText.match(/\{[\s\S]*\}/)?.[0];
+    if (!jsonSlice) return c.json({ error: 'تعذر تفسير نتيجة القراءة — جرّب صورة أوضح' }, 502);
+    parsed = JSON.parse(jsonSlice) as RawGeminiCardJson;
+  }
+
+  // Post-process & strictly validate every phone & email
+  const seenPhones = new Set<string>();
+  const phones: Array<{
+    raw: string;
+    normalized: string;
+    phone_type: PhoneType;
+    valid: boolean;
+    warning?: string;
+  }> = [];
+
+  for (const rawItem of Array.isArray(parsed.phones) ? parsed.phones : []) {
+    if (typeof rawItem !== 'string') continue;
+    const raw = toWesternDigits(rawItem).trim();
+    if (!raw || raw.replace(/\D/g, '').length < 7) continue;
+    const normalized = normalizeSaudiPhone(raw) ?? raw;
+    const validation = getSaudiPhoneValidation(normalized);
+    const key = normalized.replace(/\D/g, '');
+    if (seenPhones.has(key)) continue;
+    seenPhones.add(key);
+    phones.push({
+      raw,
+      normalized,
+      phone_type: classifySaudiPhone(normalized),
+      valid: validation.valid,
+      warning: validation.valid ? undefined : 'تحقق من الرقم — قد يكون غير مكتمل أو دولي',
+    });
+  }
+
+  const seenEmails = new Set<string>();
+  const emails: string[] = [];
+  for (const rawEmail of Array.isArray(parsed.emails) ? parsed.emails : []) {
+    if (typeof rawEmail !== 'string') continue;
+    const em = rawEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) continue;
+    if (seenEmails.has(em)) continue;
+    seenEmails.add(em);
+    emails.push(em);
+  }
+
+  let website = cleanStr(parsed.website, 200);
+  if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
+
+  let linkedinUrl = cleanStr(parsed.linkedin_url, 220);
+  if (linkedinUrl && !/^https?:\/\//i.test(linkedinUrl)) {
+    linkedinUrl = linkedinUrl.includes('linkedin.com')
+      ? `https://${linkedinUrl}`
+      : `https://linkedin.com/in/${linkedinUrl.replace(/^@/, '')}`;
+  }
+
+  const cardType =
+    parsed.card_type === 'business_card' || parsed.card_type === 'doorplate' ? parsed.card_type : 'other';
+  const confidence =
+    parsed.confidence === 'high' || parsed.confidence === 'medium' ? parsed.confidence : 'low';
+
+  return c.json({
+    ok: true,
+    source: 'gemini',
+    result: {
+      card_type: cardType,
+      confidence,
+      person_name: cleanStr(parsed.person_name, 100),
+      person_role: cleanStr(parsed.person_role, 120),
+      company_name: cleanStr(parsed.company_name, 140),
+      phones,
+      emails,
+      website,
+      linkedin_url: linkedinUrl,
+      floor_suite: cleanStr(parsed.floor_suite, 120),
+      work_hours: cleanStr(parsed.work_hours, 120),
+      extra_notes: cleanStr(parsed.extra_notes, 300),
+    },
   });
 });
