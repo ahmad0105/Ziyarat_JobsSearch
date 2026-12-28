@@ -11,6 +11,35 @@ import type { Company, CompanyContact, PhoneType } from '../../shared/types';
 
 export const companiesRouter = new Hono<{ Bindings: WorkerEnv }>();
 
+function escapeSqlLike(input: string): string {
+  return input.replace(/[%_\\]/g, '\\$&');
+}
+
+function sqlArabicNorm(col: string): string {
+  return `LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ة', 'ه'), 'ى', 'ي'))`;
+}
+
+function buildDedupNormalizedName(...parts: (string | null | undefined)[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts) {
+    const norm = normalizeText(part);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out.join(' ');
+}
+
+function extractPhoneDigitsQuery(token: string): string | null {
+  const stripped = token.replace(/[\s\-().+]/g, '');
+  if (!/^\d{4,15}$/.test(stripped)) return null;
+  if (stripped.startsWith('00966')) return stripped.slice(5);
+  if (stripped.startsWith('966') && stripped.length >= 6) return stripped.slice(3);
+  if (stripped.startsWith('0') && stripped.length >= 5) return stripped.slice(1);
+  return stripped;
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -224,26 +253,82 @@ companiesRouter.get('/', async (c) => {
     params.push(cls);
   }
 
+  let searchScoreSql = '';
+  const searchScoreParams: unknown[] = [];
+
   if (q) {
-    const norm = normalizeText(q);
-    const like = `%${norm}%`;
-    const rawLike = `%${q}%`;
-    const phoneNorm = normalizeSaudiPhone(q);
-    const phoneLike = phoneNorm ? `%${phoneNorm}%` : rawLike;
-    where.push(
-      `(c.name_normalized LIKE ? OR c.district LIKE ? OR c.category LIKE ? OR c.specialty LIKE ? ` +
-      `OR c.cr_number LIKE ? OR c.address LIKE ? OR c.domain LIKE ? OR c.website LIKE ? ` +
-      `OR c.detected_tech_stack LIKE ? OR c.notes LIKE ? OR c.hub_building LIKE ? OR c.referred_by LIKE ? ` +
-      `OR c.ats_platform LIKE ? OR c.engineering_proof LIKE ? ` +
-      `OR EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id ` +
-      `AND (cc.value LIKE ? OR cc.value LIKE ? OR cc.owner_name LIKE ? OR cc.owner_role LIKE ?)))`
-    );
-    params.push(
-      like, rawLike, rawLike, rawLike,
-      rawLike, rawLike, rawLike, rawLike,
-      rawLike, rawLike, rawLike, rawLike,
-      rawLike, rawLike,
-      rawLike, phoneLike, rawLike, rawLike
+    const normFull = normalizeText(q);
+    const tokens = q
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0)
+      .slice(0, 5);
+
+    const tokenClauses: string[] = [];
+    for (const token of tokens) {
+      const normTok = normalizeText(token);
+      const tokEsc = `%${escapeSqlLike(normTok || token.toLowerCase())}%`;
+      const rawEsc = `%${escapeSqlLike(token.toLowerCase())}%`;
+      const phoneDigits = extractPhoneDigitsQuery(token);
+      const phoneClause = phoneDigits
+        ? ` OR REPLACE(REPLACE(cc.value, '+', ''), ' ', '') LIKE ?`
+        : '';
+
+      tokenClauses.push(
+        `(${sqlArabicNorm('c.name_normalized')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.name_display')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.district')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.category')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.specialty')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.address')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.notes')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.hub_building')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('c.referred_by')} LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.cr_number, '')) LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.domain, '')) LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.website, '')) LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.detected_tech_stack, '')) LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.ats_platform, '')) LIKE ? ESCAPE '\\' ` +
+        `OR LOWER(COALESCE(c.engineering_proof, '')) LIKE ? ESCAPE '\\' ` +
+        `OR EXISTS (SELECT 1 FROM company_contacts cc WHERE cc.company_id = c.id ` +
+        `AND (LOWER(cc.value) LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('cc.owner_name')} LIKE ? ESCAPE '\\' ` +
+        `OR ${sqlArabicNorm('cc.owner_role')} LIKE ? ESCAPE '\\'${phoneClause})))`
+      );
+      params.push(
+        tokEsc, tokEsc, tokEsc, tokEsc, tokEsc, tokEsc, tokEsc, tokEsc, tokEsc,
+        rawEsc, rawEsc, rawEsc, rawEsc, rawEsc, rawEsc,
+        rawEsc, tokEsc, tokEsc
+      );
+      if (phoneDigits) params.push(`%${escapeSqlLike(phoneDigits)}%`);
+    }
+
+    if (tokenClauses.length > 0) {
+      where.push(`(${tokenClauses.join(' AND ')})`);
+    }
+
+    // Relevance scoring for search results (exact name > contains name > tech/domain > district/notes)
+    const fullEsc = `%${escapeSqlLike(normFull || q.toLowerCase())}%`;
+    const prefixEsc = `${escapeSqlLike(normFull || q.toLowerCase())}%`;
+    const rawFullEsc = `%${escapeSqlLike(q.toLowerCase())}%`;
+    searchScoreSql =
+      `(CASE WHEN ${sqlArabicNorm('c.name_display')} = ? THEN 100 ` +
+      `WHEN ${sqlArabicNorm('c.name_display')} LIKE ? ESCAPE '\\' THEN 75 ` +
+      `WHEN ${sqlArabicNorm('c.name_normalized')} LIKE ? ESCAPE '\\' THEN 55 ` +
+      `WHEN LOWER(COALESCE(c.domain, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.detected_tech_stack, '')) LIKE ? ESCAPE '\\' THEN 35 ` +
+      `WHEN ${sqlArabicNorm('c.category')} LIKE ? ESCAPE '\\' OR ${sqlArabicNorm('c.specialty')} LIKE ? ESCAPE '\\' THEN 25 ` +
+      `WHEN ${sqlArabicNorm('c.district')} LIKE ? ESCAPE '\\' OR ${sqlArabicNorm('c.hub_building')} LIKE ? ESCAPE '\\' THEN 15 ` +
+      `ELSE 5 END)`;
+    searchScoreParams.push(
+      normFull || q.toLowerCase(),
+      prefixEsc,
+      fullEsc,
+      rawFullEsc,
+      rawFullEsc,
+      fullEsc,
+      fullEsc,
+      fullEsc,
+      fullEsc
     );
   }
 
@@ -357,24 +442,27 @@ companiesRouter.get('/', async (c) => {
     total = countRow?.cnt ?? 0;
 
     const orderSql =
-      sort === 'fit_score'
-        ? `CASE WHEN c.fit_score IS NOT NULL THEN 0 ELSE 1 END, c.fit_score DESC, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
-        : sort === 'never_contacted'
-          ? `CASE WHEN c.last_contact_at IS NULL THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
-          : sort === 'has_careers'
-            ? `CASE WHEN c.careers_url IS NOT NULL AND TRIM(c.careers_url) != '' THEN 0 ELSE 1 END, CASE WHEN c.has_developers = 'yes' THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
-            : sort === 'recent_contact'
-              ? `CASE WHEN c.last_contact_at IS NOT NULL THEN 0 ELSE 1 END, c.last_contact_at DESC, c.updated_at DESC`
-              : `CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END, c.updated_at DESC`;
+      q && sort === 'default' && searchScoreSql
+        ? `${searchScoreSql} DESC, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, COALESCE(c.fit_score, 0) DESC, c.updated_at DESC`
+        : sort === 'fit_score'
+          ? `CASE WHEN c.fit_score IS NOT NULL THEN 0 ELSE 1 END, c.fit_score DESC, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+          : sort === 'never_contacted'
+            ? `CASE WHEN c.last_contact_at IS NULL THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+            : sort === 'has_careers'
+              ? `CASE WHEN c.careers_url IS NOT NULL AND TRIM(c.careers_url) != '' THEN 0 ELSE 1 END, CASE WHEN c.has_developers = 'yes' THEN 0 ELSE 1 END, CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, c.updated_at DESC`
+              : sort === 'recent_contact'
+                ? `CASE WHEN c.last_contact_at IS NOT NULL THEN 0 ELSE 1 END, c.last_contact_at DESC, c.updated_at DESC`
+                : `CASE c.company_class WHEN 'A' THEN 0 WHEN 'B' THEN 1 ELSE 2 END, CASE WHEN c.next_follow_up_at IS NOT NULL THEN 0 ELSE 1 END, c.updated_at DESC`;
 
     const offset = (page - 1) * limit;
+    const orderParams = q && sort === 'default' && searchScoreSql ? searchScoreParams : [];
     const res = await db
       .prepare(
         `SELECT c.* FROM companies c ${whereSql}
          ORDER BY ${orderSql}
          LIMIT ? OFFSET ?`
       )
-      .bind(...params, limit, offset)
+      .bind(...params, ...orderParams, limit, offset)
       .all<Company>();
     items = res.results;
   }
@@ -684,7 +772,7 @@ companiesRouter.post('/', async (c) => {
     )
   );
 
-  const nameNormalized = normalizeText(`${nameAr} ${nameEn} ${nameDisplay}`);
+  const nameNormalized = buildDedupNormalizedName(nameAr, nameEn, nameDisplay);
   const db = c.env.DB;
 
   // Deduplication check before saving (CR -> domain -> phone -> exact normalized name)

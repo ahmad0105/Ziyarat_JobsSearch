@@ -606,6 +606,7 @@ export function CompaniesPage({
       )}
 
       {/* Search + Nearest Me + Filter Toggle */}
+      <div className="space-y-2">
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -613,7 +614,7 @@ export function CompaniesPage({
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="بحث شامل: اسم، حي، رقم، إيميل، تقنية (React/Laravel)، دومين، شخص، برج، ملاحظات..."
+            placeholder="بحث ذكي متعدد الكلمات: اسم، حي، رقم جزئي (055482)، تقنية (React)، شخص، برج..."
             className="w-full touch-target pr-10 pl-4 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
           />
         </div>
@@ -644,6 +645,29 @@ export function CompaniesPage({
             <span>فلاتر{activeFilterCount ? ` (${activeFilterCount})` : ''}</span>
           </button>
         </div>
+      </div>
+
+      {/* 1-tap Smart Search Chips (Tech stack & quick intent) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <span className="text-[11px] text-stone-400 shrink-0 ml-1">بحث سريع:</span>
+        {['React', 'Next', 'Flutter', 'Laravel', 'Node', 'Python', 'WordPress', 'ERP'].map((chip) => {
+          const active = q.trim().toLowerCase() === chip.toLowerCase();
+          return (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => setQ(active ? '' : chip)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 transition-colors border ${
+                active
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-stone-50 dark:bg-stone-900 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-800 hover:border-teal-500'
+              }`}
+            >
+              {chip}
+            </button>
+          );
+        })}
+      </div>
       </div>
 
       {/* Quick Class & Phone Type Strip */}
