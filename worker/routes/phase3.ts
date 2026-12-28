@@ -1846,9 +1846,9 @@ phase3Router.post('/ai/read-card', async (c) => {
   };
 
   const models = [
-    'gemini-flash-latest',
-    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-flash-latest',
     'gemini-2.0-flash',
     'gemini-1.5-flash',
   ];
@@ -1868,16 +1868,18 @@ phase3Router.post('/ai/read-card', async (c) => {
     lastErrMsg = `خطأ Gemini (${attempt.status})`;
     if (attempt.status === 429) {
       all404 = false;
-      return c.json(
-        { error: 'تم بلوغ حد الطلبات المجاني في Gemini حالياً — جرّب بعد دقيقة أو استخدم «لصق نص (Live Text)»', code: 'GEMINI_RATE_LIMIT' },
-        429
-      );
+      // Try next lighter/different Flash model if one quota bucket is hit
+      console.warn('Gemini 429 fallback:', model);
+      continue;
     }
     if (attempt.status !== 404) {
       all404 = false;
       console.warn('Gemini error:', model, attempt.status, (attempt.errText ?? '').slice(0, 200));
-      if (attempt.status !== 400) break;
-      continue;
+      // Fall through to next model on transient 503/500/504 or schema 400
+      if (attempt.status === 400 || attempt.status === 500 || attempt.status === 503 || attempt.status === 504) {
+        continue;
+      }
+      break;
     }
     console.warn('Gemini 404 fallback:', model);
   }
