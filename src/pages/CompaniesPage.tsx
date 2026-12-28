@@ -1425,6 +1425,7 @@ export function CompaniesPage({
         <DedupModal
           onClose={() => setShowDedup(false)}
           onMerged={() => fetchList(1)}
+          onOpenCompany={onOpenCompany}
         />
       )}
       {/* Call Sprint Mode */}

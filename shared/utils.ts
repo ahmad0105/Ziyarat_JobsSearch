@@ -49,16 +49,75 @@ export function normalizeSaudiPhone(raw: string | null | undefined): string | nu
   return null;
 }
 
+const VALID_SAUDI_MOBILE_RE = /^5[03456789]\d{7}$/;
+const VALID_SAUDI_LANDLINE_RE = /^(11|12|13|14|16|17)\d{7}$/;
+const VALID_SAUDI_UNIFIED_RE = /^9200\d{5}$/;
+const VALID_SAUDI_TOLL_FREE_RE = /^800\d{7}$/;
+
+const KNOWN_FAKE_SAUDI_LOCALS = new Set([
+  '501234567',
+  '512345678',
+  '500000000',
+  '599999999',
+  '570000000',
+  '571428571', // 4/7 CSS/SVG float pollution
+  '111234567',
+  '123456789',
+  '179208881',
+  '8000000000',
+  '8001233333',
+  '8003000002',
+  '8005000000',
+]);
+
+const SEQUENTIAL_DIGIT_RE = /(?:012345|123456|234567|345678|456789|567890|987654|876543|765432|654321|543210|098765)/;
+const REPEATED_DIGIT_RE = /(\d)\1{5,}/;
+
+export function getSaudiPhoneValidation(
+  phone: string | null | undefined
+): { valid: boolean; reason: string | null } {
+  if (!phone) return { valid: false, reason: 'رقم فارغ' };
+  const normalized = normalizeSaudiPhone(phone) ?? phone.trim();
+  const p = normalized.replace(/^\+/, '');
+  if (!p.startsWith('966')) return { valid: true, reason: null };
+
+  const local = p.slice(3);
+  if (KNOWN_FAKE_SAUDI_LOCALS.has(local)) {
+    return { valid: false, reason: 'رقم تجريبي / وهمي' };
+  }
+  if (REPEATED_DIGIT_RE.test(local)) {
+    return { valid: false, reason: 'أرقام متكررة غير حقيقية' };
+  }
+  if (SEQUENTIAL_DIGIT_RE.test(local)) {
+    return { valid: false, reason: 'أرقام متسلسلة تجريبية' };
+  }
+  if (/^5[12]\d{7}$/.test(local)) {
+    return { valid: false, reason: 'بادئة جوال غير معتمدة (051/052)' };
+  }
+  if (/^1[589]\d{7}$/.test(local)) {
+    return { valid: false, reason: 'رمز منطقة غير صحيح' };
+  }
+  if (
+    VALID_SAUDI_MOBILE_RE.test(local) ||
+    VALID_SAUDI_LANDLINE_RE.test(local) ||
+    VALID_SAUDI_UNIFIED_RE.test(local) ||
+    VALID_SAUDI_TOLL_FREE_RE.test(local)
+  ) {
+    return { valid: true, reason: null };
+  }
+  return { valid: false, reason: 'صيغة رقم سعودي غير صالحة' };
+}
+
 export function classifySaudiPhone(phone: string | null | undefined): PhoneType {
   if (!phone) return 'other';
   const normalized = normalizeSaudiPhone(phone) ?? phone;
   const p = normalized.replace(/^\+/, '');
   if (!p.startsWith('966')) return 'other';
   const local = p.slice(3);
-  if (/^5\d{8}$/.test(local)) return 'mobile';
-  if (/^(11|12|13|14|16|17)\d{7}$/.test(local)) return 'landline';
-  if (/^9200\d{5}$/.test(local)) return 'unified';
-  if (/^800\d{7}$/.test(local)) return 'toll_free';
+  if (VALID_SAUDI_MOBILE_RE.test(local)) return 'mobile';
+  if (VALID_SAUDI_LANDLINE_RE.test(local)) return 'landline';
+  if (VALID_SAUDI_UNIFIED_RE.test(local)) return 'unified';
+  if (VALID_SAUDI_TOLL_FREE_RE.test(local)) return 'toll_free';
   return 'other';
 }
 

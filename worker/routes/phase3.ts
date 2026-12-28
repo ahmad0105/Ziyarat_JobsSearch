@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { WorkerEnv } from '../auth';
 import {
   classifySaudiPhone,
+  getSaudiPhoneValidation,
   haversineKm,
   normalizeSaudiPhone,
 } from '../../shared/utils';
@@ -611,7 +612,7 @@ function extractContactsFromHtml(html: string): {
   // 1. tel: and mailto: links
   for (const m of html.matchAll(/href=["']tel:([^"']+)["']/gi)) {
     const norm = normalizeSaudiPhone(decodeURIComponent(m[1]));
-    if (norm && norm.startsWith('+966')) {
+    if (norm && norm.startsWith('+966') && getSaudiPhoneValidation(norm).valid) {
       phoneMap.set(norm, classifySaudiPhone(norm));
     }
   }
@@ -620,17 +621,16 @@ function extractContactsFromHtml(html: string): {
     if (isValidCandidateEmail(em)) emailSet.add(em);
   }
 
-  // 2. Visible text (strip scripts/styles/tags)
+  // 2. Visible text (strip scripts/styles/noscript/svg/tags)
   const stripped = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]+>/g, ' ');
 
   const phoneRegex =
-    /(?:\+?966|00966|0)[\s\-()]*(?:5[\s\-()]*\d{2}[\s\-()]*\d{3}[\s\-()]*\d{3}|1[1-7][\s\-()]*\d{3}[\s\-()]*\d{4}|9200[\s\-()]*\d{5}|800[\s\-()]*\d{7})/g;
+    /(?<![\d.])(?:\+?966|00966|0)[\s\-()]*(?:5[03456789][\s\-()]*\d{1}[\s\-()]*\d{3}[\s\-()]*\d{4}|1[1-467][\s\-()]*\d{3}[\s\-()]*\d{4}|9200[\s\-()]*\d{5}|800[\s\-()]*\d{7})(?!\d)/g;
   for (const m of stripped.matchAll(phoneRegex)) {
     const norm = normalizeSaudiPhone(m[0]);
-    if (norm && norm.startsWith('+966')) {
+    if (norm && norm.startsWith('+966') && getSaudiPhoneValidation(norm).valid) {
       phoneMap.set(norm, classifySaudiPhone(norm));
     }
   }
@@ -776,23 +776,97 @@ phase3Router.post('/companies/:id/fetch-website', async (c) => {
 });
 
 // ============================================================================
-// Deduplication — Candidates & Atomic Merge
+// Deduplication — Candidates, Dismiss, Fake-Phone Cleanup & Atomic Merge
 // ============================================================================
 
-type DedupReason = 'cr_number' | 'domain' | 'phone' | 'name_proximity' | 'fuzzy_name';
+type DedupReason =
+  | 'cr_number'
+  | 'domain'
+  | 'brand_domain'
+  | 'name_proximity'
+  | 'phone'
+  | 'fuzzy_name';
 
 const REASON_LABELS: Record<DedupReason, string> = {
   cr_number: 'سجل تجاري متطابق',
   domain: 'دومين متطابق',
-  phone: 'رقم هاتف متطابق',
+  brand_domain: 'نطاق العلامة التجارية متطابق',
   name_proximity: 'اسم وقرب جغرافي (<150م)',
+  phone: 'رقم هاتف متطابق',
   fuzzy_name: 'تشابه اسم الشركة (بعد إزالة الصفات القانونية)',
+};
+
+const REASON_PRIORITY: Record<DedupReason, number> = {
+  cr_number: 1,
+  domain: 2,
+  brand_domain: 3,
+  name_proximity: 4,
+  phone: 5,
+  fuzzy_name: 6,
 };
 
 const LEGAL_SUFFIX_RE = /\b(شركه|شركة|مؤسسه|مؤسسة|مجموعة|مجموعه|ذ\s*م\s*م|ذ\.م\.م|المحدودة|المحدوده|القابضة|القابضه|التقنية|لتقنية|للمعلومات|المعلومات|التجارية|llc|ltd|limited|co|company|inc|corp|corporation|est|group|holdings?)\b/gi;
 
 function stripLegalName(norm: string): string {
-  return norm.replace(LEGAL_SUFFIX_RE, ' ').replace(/\s+/g, ' ').trim();
+  const tokens = norm
+    .replace(LEGAL_SUFFIX_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  // Deduplicate repeated halves caused by name_ar + name_en having identical text
+  const half = Math.floor(tokens.length / 2);
+  if (tokens.length >= 2 && tokens.length % 2 === 0 && tokens.slice(0, half).join(' ') === tokens.slice(half).join(' ')) {
+    return tokens.slice(0, half).join(' ');
+  }
+  return tokens.join(' ');
+}
+
+const SUBDOMAIN_NOISE = new Set(['www', 'en', 'ar', 'app', 'portal', 'jobs', 'careers', 'blog', 'mail', 'info', 'm']);
+const SECOND_LEVEL_TLDS = new Set(['com', 'net', 'org', 'co', 'edu', 'gov', 'sa']);
+
+function extractBrandDomain(rawDomain: string | null | undefined): string | null {
+  if (!rawDomain) return null;
+  const clean = rawDomain.trim().toLowerCase().replace(/^www\./, '');
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length < 2) return null;
+  // Drop known subdomain prefixes (en.coreconcept.sa -> coreconcept.sa)
+  while (parts.length > 2 && SUBDOMAIN_NOISE.has(parts[0])) {
+    parts.shift();
+  }
+  // Drop trailing TLD segments (kgulfhosting.com.sa -> kgulfhosting, bilytica.sa -> bilytica)
+  let rootParts = [...parts];
+  if (rootParts.length >= 3 && SECOND_LEVEL_TLDS.has(rootParts[rootParts.length - 2])) {
+    rootParts = rootParts.slice(0, -2);
+  } else {
+    rootParts = rootParts.slice(0, -1);
+  }
+  const brand = rootParts[rootParts.length - 1] ?? '';
+  if (brand.length < 5) return null;
+  return brand;
+}
+
+const DISMISSED_PAIRS_KEY = 'dedup_dismissed_pairs';
+
+async function loadDismissedPairs(db: D1Database): Promise<Set<string>> {
+  const row = await db
+    .prepare(`SELECT value FROM settings WHERE key = ?`)
+    .bind(DISMISSED_PAIRS_KEY)
+    .first<{ value: string }>();
+  if (!row?.value) return new Set();
+  try {
+    const arr = JSON.parse(row.value);
+    if (Array.isArray(arr)) {
+      return new Set(arr.filter((v): v is string => typeof v === 'string'));
+    }
+  } catch {
+    // ignore malformed setting
+  }
+  return new Set();
+}
+
+function makePairKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
 }
 
 const PIPELINE_RANK: Record<string, number> = {
@@ -827,11 +901,20 @@ function mergeCommaUnique(a: string | null | undefined, b: string | null | undef
   return seen.size > 0 ? Array.from(seen.values()).join(', ') : null;
 }
 
+interface DedupPhoneInfo {
+  value: string;
+  phone_type: string;
+  valid: boolean;
+  invalid_reason: string | null;
+}
+
 interface DedupCompanyRow {
   id: string;
   name_display: string;
   name_normalized: string;
   company_class: string;
+  category?: string | null;
+  specialty?: string | null;
   district: string | null;
   address: string | null;
   cr_number: string | null;
@@ -839,15 +922,24 @@ interface DedupCompanyRow {
   website: string | null;
   careers_url?: string | null;
   detected_tech_stack?: string | null;
+  has_developers?: string | null;
+  hiring_signal?: string | null;
   hiring_stage?: string | null;
+  fit_score?: number | null;
+  source_type?: string | null;
+  source_url?: string | null;
+  notes_preview?: string | null;
   lat: number | null;
   lng: number | null;
   pipeline_status: string;
   updated_at: string;
   primary_phone?: string | null;
+  phones?: DedupPhoneInfo[];
+  emails?: string[];
   contacts_count?: number;
   calls_count?: number;
   visits_count?: number;
+  messages_count?: number;
   interviews_count?: number;
   richness_score?: number;
 }
@@ -855,10 +947,13 @@ interface DedupCompanyRow {
 phase3Router.get('/dedup/candidates', async (c) => {
   const db = c.env.DB;
 
-  const [companiesRes, phonesRes, statsRes] = await db.batch([
+  const [companiesRes, contactsRes, statsRes, dismissedRes] = await db.batch([
     db.prepare(
-      `SELECT id, name_display, name_normalized, company_class, district, address,
-              cr_number, domain, website, careers_url, detected_tech_stack, hiring_stage,
+      `SELECT id, name_display, name_normalized, company_class, category, specialty,
+              district, address, cr_number, domain, website, careers_url,
+              detected_tech_stack, has_developers, hiring_signal, hiring_stage,
+              fit_score, source_type, source_url,
+              SUBSTR(COALESCE(notes, ''), 1, 140) AS notes_preview,
               lat, lng, pipeline_status, updated_at
        FROM companies
        ORDER BY updated_at DESC
@@ -873,46 +968,105 @@ phase3Router.get('/dedup/candidates', async (c) => {
         (SELECT COUNT(*) FROM company_contacts cc WHERE cc.company_id = companies.id) as contacts_count,
         (SELECT COUNT(*) FROM calls cl WHERE cl.company_id = companies.id) as calls_count,
         (SELECT COUNT(*) FROM visits v WHERE v.company_id = companies.id) as visits_count,
+        (SELECT COUNT(*) FROM messages m WHERE m.company_id = companies.id) as messages_count,
         (SELECT COUNT(*) FROM interviews iv WHERE iv.company_id = companies.id) as interviews_count
        FROM companies
        LIMIT 2000`
     ),
+    db.prepare(`SELECT value FROM settings WHERE key = ?`).bind(DISMISSED_PAIRS_KEY),
   ]);
 
-  const countMap = new Map<string, { contacts: number; calls: number; visits: number; interviews: number }>();
+  const dismissedSet = new Set<string>();
+  const rawDismissed = (dismissedRes.results[0] as { value?: string } | undefined)?.value;
+  if (rawDismissed) {
+    try {
+      const parsed = JSON.parse(rawDismissed);
+      if (Array.isArray(parsed)) {
+        for (const k of parsed) {
+          if (typeof k === 'string') dismissedSet.add(k);
+        }
+      }
+    } catch {
+      // ignore malformed setting
+    }
+  }
+
+  const countMap = new Map<
+    string,
+    { contacts: number; calls: number; visits: number; messages: number; interviews: number }
+  >();
   for (const s of statsRes.results as Array<{
     id: string;
     contacts_count: number;
     calls_count: number;
     visits_count: number;
+    messages_count: number;
     interviews_count: number;
   }>) {
     countMap.set(s.id, {
       contacts: Number(s.contacts_count ?? 0),
       calls: Number(s.calls_count ?? 0),
       visits: Number(s.visits_count ?? 0),
+      messages: Number(s.messages_count ?? 0),
       interviews: Number(s.interviews_count ?? 0),
     });
   }
 
-  const allContacts = phonesRes.results as Array<{
+  const allContacts = contactsRes.results as Array<{
     company_id: string;
     contact_type: string;
     value: string;
     phone_type: string | null;
   }>;
-  const phonesByCompany = new Map<string, Array<{ value: string; phone_type: string | null }>>();
+  const phonesByCompany = new Map<string, DedupPhoneInfo[]>();
+  const emailsByCompany = new Map<string, string[]>();
+  const fakePhoneCounts = new Map<string, { value: string; reason: string; count: number; company_ids: Set<string> }>();
+
   for (const row of allContacts) {
-    if (row.contact_type !== 'phone') continue;
-    const list = phonesByCompany.get(row.company_id) ?? [];
-    list.push({ value: row.value, phone_type: row.phone_type });
-    phonesByCompany.set(row.company_id, list);
+    if (row.contact_type === 'phone') {
+      const norm = normalizeSaudiPhone(row.value) ?? row.value.trim();
+      const validation = getSaudiPhoneValidation(norm);
+      const pType = validation.valid ? classifySaudiPhone(norm) : 'other';
+      const list = phonesByCompany.get(row.company_id) ?? [];
+      list.push({
+        value: row.value,
+        phone_type: pType,
+        valid: validation.valid,
+        invalid_reason: validation.reason,
+      });
+      phonesByCompany.set(row.company_id, list);
+
+      if (!validation.valid) {
+        const entry = fakePhoneCounts.get(norm) ?? {
+          value: norm,
+          reason: validation.reason ?? 'رقم غير صالح',
+          count: 0,
+          company_ids: new Set<string>(),
+        };
+        if (!entry.company_ids.has(row.company_id)) {
+          entry.company_ids.add(row.company_id);
+          entry.count++;
+        }
+        fakePhoneCounts.set(norm, entry);
+      }
+    } else if (row.contact_type === 'email') {
+      const list = emailsByCompany.get(row.company_id) ?? [];
+      if (list.length < 2) list.push(row.value);
+      emailsByCompany.set(row.company_id, list);
+    }
   }
 
   const companies = (companiesRes.results as DedupCompanyRow[]).map((co) => {
     const phs = phonesByCompany.get(co.id) ?? [];
-    const mobileFirst = phs.find((p) => p.phone_type === 'mobile') ?? phs[0];
-    const cnt = countMap.get(co.id) ?? { contacts: 0, calls: 0, visits: 0, interviews: 0 };
+    const validPhs = phs.filter((p) => p.valid);
+    const mobileFirst = validPhs.find((p) => p.phone_type === 'mobile') ?? validPhs[0] ?? null;
+    const cnt = countMap.get(co.id) ?? {
+      contacts: 0,
+      calls: 0,
+      visits: 0,
+      messages: 0,
+      interviews: 0,
+    };
     const richness =
       (co.company_class === 'A' ? 3 : 0) +
       (co.cr_number ? 3 : 0) +
@@ -920,16 +1074,20 @@ phase3Router.get('/dedup/candidates', async (c) => {
       (co.district ? 1 : 0) +
       (co.careers_url ? 2 : 0) +
       (co.lat !== null && co.lng !== null ? 2 : 0) +
-      cnt.contacts +
+      validPhs.length +
+      (emailsByCompany.get(co.id)?.length ?? 0) +
       cnt.calls * 3 +
       cnt.visits * 4 +
       cnt.interviews * 5;
     return {
       ...co,
       primary_phone: mobileFirst?.value ?? null,
+      phones: phs.slice(0, 4),
+      emails: emailsByCompany.get(co.id) ?? [],
       contacts_count: cnt.contacts,
       calls_count: cnt.calls,
       visits_count: cnt.visits,
+      messages_count: cnt.messages,
       interviews_count: cnt.interviews,
       richness_score: richness,
     };
@@ -938,10 +1096,11 @@ phase3Router.get('/dedup/candidates', async (c) => {
   for (const co of companies) byId.set(co.id, co);
 
   const seenPairs = new Set<string>();
-  const candidates: Array<{
+  const allCandidates: Array<{
     reason: DedupReason;
     reason_label: string;
     match_value: string;
+    phone_type?: string | null;
     distance_m: number | null;
     recommended_keep_id: string;
     company_a: DedupCompanyRow;
@@ -953,17 +1112,19 @@ phase3Router.get('/dedup/candidates', async (c) => {
     b: DedupCompanyRow,
     reason: DedupReason,
     matchValue: string,
-    distanceM: number | null = null
+    distanceM: number | null = null,
+    phoneType: string | null = null
   ) => {
-    if (a.id === b.id || candidates.length >= 60) return;
-    const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-    if (seenPairs.has(key)) return;
+    if (a.id === b.id) return;
+    const key = makePairKey(a.id, b.id);
+    if (seenPairs.has(key) || dismissedSet.has(key)) return;
     seenPairs.add(key);
     const keepId = (b.richness_score ?? 0) > (a.richness_score ?? 0) ? b.id : a.id;
-    candidates.push({
+    allCandidates.push({
       reason,
       reason_label: REASON_LABELS[reason],
       match_value: matchValue,
+      phone_type: phoneType,
       distance_m: distanceM,
       recommended_keep_id: keepId,
       company_a: a,
@@ -975,12 +1136,13 @@ phase3Router.get('/dedup/candidates', async (c) => {
   const byCr = new Map<string, DedupCompanyRow[]>();
   for (const co of companies) {
     const cr = co.cr_number?.trim();
-    if (!cr) continue;
+    if (!cr || cr.length < 6) continue;
     const list = byCr.get(cr) ?? [];
     list.push(co);
     byCr.set(cr, list);
   }
   for (const [cr, group] of byCr.entries()) {
+    if (group.length >= 5) continue;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
         addPair(group[i], group[j], 'cr_number', cr);
@@ -1018,32 +1180,32 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
-  // 3. Normalized phone (ignore high-fanout garbage numbers shared by >= 5 companies)
-  const byPhone = new Map<string, DedupCompanyRow[]>();
-  for (const row of allContacts) {
-    if (row.contact_type !== 'phone') continue;
-    const co = byId.get(row.company_id);
-    if (!co) continue;
-    const norm = normalizeSaudiPhone(row.value) ?? row.value.trim();
-    if (!norm) continue;
-    const list = byPhone.get(norm) ?? [];
-    if (!list.some((x) => x.id === co.id)) list.push(co);
-    byPhone.set(norm, list);
+  // 3. Brand root domain (e.g. kgulfhosting.com / kgulfhosting.sa, en.coreconcept.sa / coreconcept.sa)
+  const byBrand = new Map<string, DedupCompanyRow[]>();
+  for (const co of companies) {
+    const dom = co.domain?.trim().toLowerCase();
+    if (!dom || isSharedHost(dom)) continue;
+    const brand = extractBrandDomain(dom);
+    if (!brand) continue;
+    const list = byBrand.get(brand) ?? [];
+    list.push(co);
+    byBrand.set(brand, list);
   }
-  for (const [phone, group] of byPhone.entries()) {
-    if (group.length >= 5) continue;
+  for (const [brand, group] of byBrand.entries()) {
+    if (group.length < 2 || group.length >= 5) continue;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
-        addPair(group[i], group[j], 'phone', phone);
+        addPair(group[i], group[j], 'brand_domain', `${group[i].domain} ↔ ${group[j].domain}`);
       }
     }
+    void brand;
   }
 
   // 4. name_normalized + proximity (< 150m)
   const byName = new Map<string, DedupCompanyRow[]>();
   for (const co of companies) {
-    const nm = co.name_normalized?.trim();
-    if (!nm) continue;
+    const nm = stripLegalName(co.name_normalized?.trim() ?? '');
+    if (!nm || nm.length < 4) continue;
     const list = byName.get(nm) ?? [];
     list.push(co);
     byName.set(nm, list);
@@ -1069,16 +1231,30 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
-  // 5. Core name after stripping legal suffixes (when same district or no coords on one side)
-  const byCoreName = new Map<string, DedupCompanyRow[]>();
-  for (const co of companies) {
-    const core = stripLegalName(co.name_normalized || '');
-    if (core.length < 4) continue;
-    const list = byCoreName.get(core) ?? [];
-    list.push(co);
-    byCoreName.set(core, list);
+  // 5. VALID real Saudi phone only (skip fake/placeholder/051/052/shared>=4 numbers)
+  const byPhone = new Map<string, DedupCompanyRow[]>();
+  for (const row of allContacts) {
+    if (row.contact_type !== 'phone') continue;
+    const co = byId.get(row.company_id);
+    if (!co) continue;
+    const norm = normalizeSaudiPhone(row.value) ?? row.value.trim();
+    if (!norm || !getSaudiPhoneValidation(norm).valid) continue;
+    const list = byPhone.get(norm) ?? [];
+    if (!list.some((x) => x.id === co.id)) list.push(co);
+    byPhone.set(norm, list);
   }
-  for (const [core, group] of byCoreName.entries()) {
+  for (const [phone, group] of byPhone.entries()) {
+    if (group.length < 2 || group.length >= 4) continue;
+    const pType = classifySaudiPhone(phone);
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        addPair(group[i], group[j], 'phone', phone, null, pType);
+      }
+    }
+  }
+
+  // 6. Core name after stripping legal suffixes (when same district or no coords on one side)
+  for (const [core, group] of byName.entries()) {
     if (group.length < 2) continue;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
@@ -1093,7 +1269,140 @@ phase3Router.get('/dedup/candidates', async (c) => {
     }
   }
 
-  return c.json({ candidates, total: candidates.length });
+  allCandidates.sort((x, y) => REASON_PRIORITY[x.reason] - REASON_PRIORITY[y.reason]);
+  const truncated = allCandidates.length > 60;
+  const candidates = allCandidates.slice(0, 60);
+
+  const ignoredFakePhones = Array.from(fakePhoneCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 40)
+    .map((x) => ({ value: x.value, reason: x.reason, companies_count: x.count }));
+
+  return c.json({
+    candidates,
+    total: candidates.length,
+    total_raw: allCandidates.length,
+    truncated,
+    dismissed_count: dismissedSet.size,
+    ignored_fake_phones: ignoredFakePhones,
+    fake_phones_total_companies: Array.from(fakePhoneCounts.values()).reduce((s, x) => s + x.count, 0),
+  });
+});
+
+phase3Router.post('/dedup/dismiss', async (c) => {
+  const body = await c.req
+    .json<{ id_a?: string; id_b?: string }>()
+    .catch(() => ({ id_a: undefined, id_b: undefined }));
+  const idA = typeof body?.id_a === 'string' ? body.id_a.trim() : '';
+  const idB = typeof body?.id_b === 'string' ? body.id_b.trim() : '';
+  if (!idA || !idB || idA === idB) {
+    return c.json({ error: 'معرّفا الشركتين مطلوبان' }, 400);
+  }
+  const db = c.env.DB;
+  const dismissed = await loadDismissedPairs(db);
+  dismissed.add(makePairKey(idA, idB));
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .bind(DISMISSED_PAIRS_KEY, JSON.stringify(Array.from(dismissed)), nowIso())
+    .run();
+  return c.json({ ok: true, dismissed_count: dismissed.size });
+});
+
+phase3Router.post('/dedup/delete-phone', async (c) => {
+  const body = await c.req
+    .json<{ value?: string; company_ids?: string[]; purge_all_invalid?: boolean }>()
+    .catch(() => ({ value: undefined, company_ids: undefined, purge_all_invalid: false }));
+  const db = c.env.DB;
+
+  if (body?.purge_all_invalid) {
+    const phonesRes = await db
+      .prepare(`SELECT id, value FROM company_contacts WHERE contact_type = 'phone'`)
+      .all<{ id: string; value: string }>();
+    const badIds = phonesRes.results
+      .filter((r) => !getSaudiPhoneValidation(r.value).valid)
+      .map((r) => r.id);
+    if (badIds.length === 0) {
+      return c.json({ ok: true, deleted: 0 });
+    }
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < badIds.length; i += 80) {
+      const chunk = badIds.slice(i, i + 80);
+      const ph = chunk.map(() => '?').join(',');
+      stmts.push(
+        db
+          .prepare(`DELETE FROM company_contacts WHERE id IN (${ph})`)
+          .bind(...chunk)
+      );
+    }
+    for (let i = 0; i < stmts.length; i += 20) {
+      await db.batch(stmts.slice(i, i + 20));
+    }
+    return c.json({ ok: true, deleted: badIds.length });
+  }
+
+  const rawValue = typeof body?.value === 'string' ? body.value.trim() : '';
+  if (!rawValue) return c.json({ error: 'رقم الهاتف مطلوب' }, 400);
+  const normValue = normalizeSaudiPhone(rawValue) ?? rawValue;
+  const companyIds = Array.isArray(body?.company_ids)
+    ? body.company_ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 50)
+    : [];
+
+  let result: D1Result;
+  if (companyIds.length > 0) {
+    const ph = companyIds.map(() => '?').join(',');
+    result = await db
+      .prepare(
+        `DELETE FROM company_contacts
+         WHERE contact_type = 'phone' AND value IN (?, ?) AND company_id IN (${ph})`
+      )
+      .bind(rawValue, normValue, ...companyIds)
+      .run();
+  } else {
+    result = await db
+      .prepare(
+        `DELETE FROM company_contacts WHERE contact_type = 'phone' AND value IN (?, ?)`
+      )
+      .bind(rawValue, normValue)
+      .run();
+  }
+  return c.json({ ok: true, deleted: result.meta?.changes ?? 0 });
+});
+
+phase3Router.delete('/dedup/company/:id', async (c) => {
+  const id = c.req.param('id').trim();
+  if (!id) return c.json({ error: 'معرّف الشركة مطلوب' }, 400);
+  const db = c.env.DB;
+  const counts = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM calls WHERE company_id = ?) AS calls,
+         (SELECT COUNT(*) FROM visits WHERE company_id = ?) AS visits,
+         (SELECT COUNT(*) FROM interviews WHERE company_id = ?) AS interviews,
+         (SELECT COUNT(*) FROM messages WHERE company_id = ?) AS messages`
+    )
+    .bind(id, id, id, id)
+    .first<{ calls: number; visits: number; interviews: number; messages: number }>();
+
+  const totalActivity =
+    Number(counts?.calls ?? 0) +
+    Number(counts?.visits ?? 0) +
+    Number(counts?.interviews ?? 0) +
+    Number(counts?.messages ?? 0);
+
+  if (totalActivity > 0) {
+    return c.json(
+      { error: 'لا يمكن حذف شركة لها مكالمات أو زيارات أو مقابلات أو رسائل مسجلة' },
+      409
+    );
+  }
+  const del = await db.prepare(`DELETE FROM companies WHERE id = ?`).bind(id).run();
+  if ((del.meta?.changes ?? 0) === 0) {
+    return c.json({ error: 'الشركة غير موجودة' }, 404);
+  }
+  return c.json({ ok: true, deleted_id: id });
 });
 
 phase3Router.post('/dedup/merge', async (c) => {

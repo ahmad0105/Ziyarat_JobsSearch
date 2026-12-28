@@ -162,9 +162,25 @@ SWE_KEYWORD_RE = re.compile(
     re.I,
 )
 PHONE_RAW_RE = re.compile(
-    r"(?<!\d)(?:(?:\+|00)966[\s\-]?|0)(?:5\d[\s\-]?\d{3}[\s\-]?\d{4}|1[1-467][\s\-]?\d{3}[\s\-]?\d{4}|9200[\s\-]?\d{5}|800[\s\-]?\d{7})(?!\d)"
+    r"(?<![\d.])(?:(?:\+|00)966[\s\-]?|0)(?:5[03456789][\s\-]?\d{3}[\s\-]?\d{4}|1[1-467][\s\-]?\d{3}[\s\-]?\d{4}|9200[\s\-]?\d{5}|800[\s\-]?\d{7})(?!\d)"
 )
-DUMMY_PHONES = {"+966179208881"}
+DUMMY_PHONES = {
+    "+966179208881",
+    "+966501234567",
+    "+966512345678",
+    "+966500000000",
+    "+966599999999",
+    "+966570000000",
+    "+966571428571",
+    "+966111234567",
+    "+966123456789",
+    "+9668000000000",
+    "+9668001233333",
+    "+9668003000002",
+    "+9668005000000",
+}
+SEQ_DIGIT_RE = re.compile(r"(?:012345|123456|234567|345678|456789|567890|987654|876543|765432|654321|543210|098765)")
+REP_DIGIT_RE = re.compile(r"(\d)\1{5,}")
 SCRIPT_STYLE_RE = re.compile(r"<(?:script|style|noscript|svg)[^>]*>.*?</(?:script|style|noscript|svg)>", re.I | re.S)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
@@ -402,18 +418,23 @@ def clean_saudi_phone(raw: str) -> str:
     if not digits.startswith("966"):
         return ""
     local = digits[3:]
-    if re.match(r"^(?:5\d{8}|1[1-7]\d{7}|9200\d{5}|800\d{7})$", local):
-        return "+966" + local
-    return ""
+    if not re.match(r"^(?:5[03456789]\d{7}|1[1-467]\d{7}|9200\d{5}|800\d{7})$", local):
+        return ""
+    if REP_DIGIT_RE.search(local) or SEQ_DIGIT_RE.search(local):
+        return ""
+    full = "+966" + local
+    if full in DUMMY_PHONES:
+        return ""
+    return full
 
 
 def classify_phone(phone: str) -> str:
     if not phone.startswith("+966"):
         return "other"
     local = phone[4:]
-    if re.match(r"^5\d{8}$", local):
+    if re.match(r"^5[03456789]\d{7}$", local):
         return "mobile"
-    if re.match(r"^1[1-7]\d{7}$", local):
+    if re.match(r"^1[1-467]\d{7}$", local):
         return "landline"
     if re.match(r"^9200\d{5}$", local):
         return "unified"
@@ -1169,11 +1190,12 @@ def extract_contacts_from_html(html: str, row: dict):
     tel_hits = re.findall(r'href=["\']tel:([^"\']+)["\']', html, re.I)
     phone_source = " ".join(tel_hits) + " " + clean_text
 
-    # Phones (Saudi only, drop known dummy/timestamp pollution)
-    existing_phones = [
-        p.strip() for p in (row.get("phones") or "").split("|")
-        if p.strip() and p.strip() not in DUMMY_PHONES
-    ]
+    # Phones (Saudi only, strictly re-validate existing + newly extracted phones)
+    existing_phones = []
+    for raw_p in (row.get("phones") or "").split("|"):
+        cp = clean_saudi_phone(raw_p.strip())
+        if cp and cp not in existing_phones:
+            existing_phones.append(cp)
     for m in PHONE_RAW_RE.findall(phone_source):
         cp = clean_saudi_phone(m)
         if cp and cp not in DUMMY_PHONES and cp not in existing_phones and len(existing_phones) < 4:
