@@ -282,10 +282,10 @@ export function VisitTab({
         className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
       />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
-          <Camera className="w-4 h-4 text-teal-700" />
-          <span>تصوير كرت العمل / صورة (&lt; 200KB)</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="touch-target px-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
+          <Camera className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+          <span>تصوير (كرت عمل / لوحة الباب)</span>
           <input
             type="file"
             accept="image/*"
@@ -293,6 +293,20 @@ export function VisitTab({
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) onPhotoUpload(f);
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+        </label>
+        <label className="touch-target px-3.5 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer text-stone-600 dark:text-stone-300">
+          <span>من المعرض (&lt; 200KB)</span>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPhotoUpload(f);
+              e.target.value = '';
             }}
             className="hidden"
           />
