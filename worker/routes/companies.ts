@@ -52,7 +52,7 @@ companiesRouter.get('/map-pins', async (c) => {
         c.id, c.name_display, c.company_class, c.pipeline_status,
         COALESCE(c.hiring_stage, 'none') as hiring_stage,
         COALESCE(c.access_type, 'unknown') as access_type,
-        c.district, c.address, c.hub_building, c.category, c.specialty,
+        c.district, c.address, c.hub_building, c.floor_suite, c.category, c.specialty,
         c.detected_tech_stack,
         c.has_developers, COALESCE(c.hiring_signal, 'unknown') as hiring_signal,
         c.fit_score,
@@ -74,6 +74,27 @@ companiesRouter.get('/map-pins', async (c) => {
     .all();
 
   return c.json({ pins: res.results, total: res.results.length });
+});
+
+// --- Jeddah Towers / Micro-Hubs Directory Summary ---
+companiesRouter.get('/hubs', async (c) => {
+  const res = await c.env.DB.prepare(
+    `SELECT
+      c.hub_building AS name,
+      COUNT(*) AS total,
+      SUM(CASE WHEN c.pipeline_status = 'new' THEN 1 ELSE 0 END) AS unvisited,
+      SUM(CASE WHEN COALESCE(c.fit_score, 0) >= 60 THEN 1 ELSE 0 END) AS hot_fit60,
+      AVG(c.lat) AS lat,
+      AVG(c.lng) AS lng
+     FROM companies c
+     WHERE c.company_class IN ('A', 'B')
+       AND c.hub_building IS NOT NULL
+       AND TRIM(c.hub_building) != ''
+     GROUP BY c.hub_building
+     ORDER BY unvisited DESC, total DESC
+     LIMIT 30`
+  ).all();
+  return c.json({ hubs: res.results });
 });
 
 // --- Import Dry-Run Preview ---

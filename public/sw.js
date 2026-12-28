@@ -1,10 +1,12 @@
-const SHELL_CACHE = 'ziyarat-shell-v3';
+const SHELL_CACHE = 'ziyarat-shell-v4';
 const API_CACHE = 'ziyarat-api-v1';
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
 const CACHEABLE_API_PREFIXES = [
   '/api/today',
   '/api/companies',
+  '/api/stats',
+  '/api/priority',
   '/api/templates',
   '/api/settings',
   '/api/cvs',

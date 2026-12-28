@@ -125,17 +125,12 @@ interface ClusterBucket {
 }
 
 function clusterCompanies(companies: MapPinItem[], zoom: number): ClusterBucket[] {
-  if (zoom >= 15 || companies.length <= 1) {
-    return companies.map((c) => ({
-      id: c.id,
-      lat: c.lat,
-      lng: c.lng,
-      items: [c],
-    }));
+  if (companies.length <= 1) {
+    return companies.map((c) => ({ id: c.id, lat: c.lat, lng: c.lng, items: [c] }));
   }
 
-  // Grid-based clustering scaled by zoom level
-  const cellDeg = (360 / Math.pow(2, zoom)) * 0.45;
+  // At high zoom (>= 15), still group co-located tower tenants (~35m) so overlapping pins stay clickable!
+  const cellDeg = zoom >= 15 ? 0.00035 : (360 / Math.pow(2, zoom)) * 0.45;
   const buckets = new Map<string, MapPinItem[]>();
 
   for (const c of companies) {
@@ -212,8 +207,10 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
     }
   }, [tourMode, tourIds, tourStepIdx, visitedStopIds]);
 
-  // Selected company on map
+  // Selected company on map + Tower Stack Drawer + list pagination
   const [selected, setSelected] = useState<MapPinItem | null>(null);
+  const [towerStack, setTowerStack] = useState<MapPinItem[] | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(30);
 
   // User location for sorting nearest companies in fallback or centering map
   const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
@@ -378,12 +375,24 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
     const gmaps = (window as GWindow).google?.maps;
     if (!gmaps) return;
 
+    const isDark = document.documentElement.classList.contains('dark');
     const map = new gmaps.Map(mapElRef.current, {
       center: userPos ?? JEDDAH_CENTER,
       zoom: 12,
       mapTypeControl: false,
       streetViewControl: false,
       fullscreenControl: true,
+      ...(isDark
+        ? {
+            styles: [
+              { elementType: 'geometry', stylers: [{ color: '#1f2937' }] },
+              { elementType: 'labels.text.stroke', stylers: [{ color: '#111827' }] },
+              { elementType: 'labels.text.fill', stylers: [{ color: '#9ca3af' }] },
+              { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#374151' }] },
+              { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0f172a' }] },
+            ],
+          }
+        : {}),
     });
     mapRef.current = map;
 
@@ -482,7 +491,19 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
         marker.addListener('click', () => {
           const curZoom = map.getZoom() ?? 12;
           map.panTo({ lat: bucket.lat, lng: bucket.lng });
-          map.setZoom(Math.min(curZoom + 2, 16));
+          if (curZoom >= 15) {
+            // Same-tower tenants: open Vertical Tower Drawer instead of futile zooming
+            const sorted = [...bucket.items].sort((a, b) => {
+              const aNew = a.pipeline_status === 'new' ? 0 : 1;
+              const bNew = b.pipeline_status === 'new' ? 0 : 1;
+              if (aNew !== bNew) return aNew - bNew;
+              return (b.fit_score ?? 0) - (a.fit_score ?? 0);
+            });
+            setTowerStack(sorted);
+            setSelected(null);
+          } else {
+            map.setZoom(Math.min(curZoom + 2, 16));
+          }
         });
         markersRef.current.push(marker);
       } else {
@@ -835,7 +856,13 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
             <button
               key={r.km}
               type="button"
-              onClick={() => setRadarKm((cur) => (cur === r.km ? null : r.km))}
+              onClick={() => {
+                setRadarKm((cur) => {
+                  const next = cur === r.km ? null : r.km;
+                  if (next !== null && !userPos && !geoLoading) handleLocateMe();
+                  return next;
+                });
+              }}
               className={`px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors ${
                 radarKm === r.km
                   ? 'bg-amber-600 text-white border-amber-600'
@@ -926,26 +953,17 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
             )}
 
             {/* Legend (moved left so it never overlaps fullscreen control) */}
-            <div className="absolute top-3 left-3 max-w-[75%] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 text-stone-800 dark:text-stone-100 border border-stone-200 dark:border-stone-700 shadow-sm flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium">
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-green-600" /> ملاءمة 60+
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-purple-600" /> مقابلة/عرض
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> فئة A
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-orange-600" /> فئة B
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-teal-700" /> تجمع
-              </span>
+            <div className="absolute top-3 left-3 max-w-[78%] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-stone-900/95 text-stone-800 dark:text-stone-100 border border-stone-200 dark:border-stone-700 shadow-sm flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-green-600" />60+</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-purple-600" />مقابلة</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-yellow-500" />عرض</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-sky-600" />زُرت</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-600" />موعد</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-600" />A</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-orange-600" />B</span>
+              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-teal-700" />برج/تجمع</span>
               {userPos && (
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600" /> موقعي
-                </span>
+                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-blue-600" />موقعي</span>
               )}
             </div>
 
@@ -1082,7 +1100,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
           </div>
         ) : (
           <div className="space-y-2.5">
-            {nearestList.map(({ company: comp, distanceKm }) => (
+            {nearestList.slice(0, visibleLimit).map(({ company: comp, distanceKm }) => (
               <div
                 key={comp.id}
                 className={`p-4 rounded-2xl bg-white dark:bg-stone-900 border transition-colors space-y-3 ${
@@ -1228,9 +1246,94 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
                 </div>
               </div>
             ))}
+            {nearestList.length > visibleLimit && (
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((n) => n + 30)}
+                className="w-full touch-target rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 text-sm font-medium text-teal-700 dark:text-teal-400 hover:bg-stone-50 dark:hover:bg-stone-800"
+              >
+                عرض المزيد ({nearestList.length - visibleLimit} متبقية)
+              </button>
+            )}
           </div>
         )}
       </section>
+
+      {/* Vertical Tower Drawer (same-tower tenants grouped together) */}
+      {towerStack && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setTowerStack(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg max-h-[82vh] overflow-y-auto bg-white dark:bg-stone-900 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-3 shadow-2xl border-t sm:border border-stone-200 dark:border-stone-800"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-base">
+                  🏢 {towerStack[0]?.hub_building || 'مكاتب في نفس الموقع'} ({towerStack.length})
+                </h3>
+                <p className="text-[11px] text-stone-500">مرتبة: غير المُزارة أولاً ثم الأعلى ملاءمة</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTowerStack(null)}
+                aria-label="إغلاق"
+                className="touch-target w-11 h-11 rounded-xl flex items-center justify-center hover:bg-stone-100 dark:hover:bg-stone-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="divide-y divide-stone-100 dark:divide-stone-800">
+              {towerStack.map((comp) => (
+                <div key={comp.id} className="py-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTowerStack(null);
+                      onOpenCompany(comp.id);
+                    }}
+                    className="flex-1 min-w-0 text-right space-y-0.5"
+                  >
+                    <div className="font-bold text-sm truncate">{comp.name_display}</div>
+                    <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-1.5">
+                      <span>{PIPELINE_LABELS[comp.pipeline_status] ?? comp.pipeline_status}</span>
+                      {comp.floor_suite && <span>· {comp.floor_suite}</span>}
+                      {(comp.fit_score ?? 0) > 0 && (
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">· ملاءمة {comp.fit_score}</span>
+                      )}
+                    </div>
+                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {comp.primary_phone && (
+                      <a
+                        href={`tel:${comp.primary_phone}`}
+                        className="touch-target w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center"
+                        aria-label="اتصال"
+                      >
+                        <Phone className="w-4 h-4" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTowerStack(null);
+                        onOpenCompany(comp.id);
+                      }}
+                      className="touch-target px-3 rounded-xl bg-teal-700 text-white text-xs font-medium"
+                    >
+                      فتح
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

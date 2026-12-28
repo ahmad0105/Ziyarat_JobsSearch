@@ -167,14 +167,19 @@ activitiesRouter.get('/today', async (c) => {
   });
 });
 
-// --- Snooze or Clear Follow-Up ---
+// --- Snooze or Clear Follow-Up (supports exact Saudi business-day ISO via `until`) ---
 activitiesRouter.post('/companies/:id/snooze', async (c) => {
   const companyId = c.req.param('id');
-  const body = await c.req.json<{ days?: number; clear?: boolean }>();
+  const body = await c.req.json<{ days?: number; clear?: boolean; until?: string }>();
   const now = nowIso();
+  const parsedUntil =
+    typeof body.until === 'string' && body.until.trim() && !Number.isNaN(Date.parse(body.until))
+      ? new Date(body.until).toISOString()
+      : null;
   const nextFollowUp = body.clear
     ? null
-    : new Date(Date.now() + Math.max(1, Math.min(60, Number(body.days ?? 3))) * 86400 * 1000).toISOString();
+    : parsedUntil ??
+      new Date(Date.now() + Math.max(1, Math.min(60, Number(body.days ?? 3))) * 86400 * 1000).toISOString();
 
   await c.env.DB.prepare(
     `UPDATE companies SET next_follow_up_at = ?, updated_at = ? WHERE id = ?`

@@ -22,6 +22,8 @@ import {
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { useToast } from '../components/ToastConfirm';
+import { CallSprintModal } from '../components/CallSprintModal';
+import { addSaudiBusinessDaysIso, getSaudiFieldRhythmHint } from '../../shared/saudiCalendar';
 import { downloadIcsEvent } from '../lib/ics';
 import {
   ACCESS_TYPE_LABELS,
@@ -128,7 +130,11 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [showSprint, setShowSprint] = useState(false);
+  const [triaging, setTriaging] = useState(false);
   const [readiness, setReadiness] = useState<ReadinessState | null>(null);
+  const rhythmHint = getSaudiFieldRhythmHint();
+  const READINESS_DONE_KEY = 'ziyarat_readiness_complete_v1';
 
   const load = async () => {
     setLoading(true);
@@ -145,21 +151,28 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
 
   useEffect(() => {
     load();
+    try {
+      if (localStorage.getItem(READINESS_DONE_KEY) === '1') return;
+    } catch { /* ignore */ }
     Promise.all([
       apiFetch<{ profile?: { name?: string; phone?: string } }>('/api/settings').catch(() => null),
       apiFetch<{ cvs?: { is_default?: number; is_revoked?: number }[] }>('/api/cvs').catch(() => null),
       apiFetch<{ templates?: unknown[] }>('/api/templates').catch(() => null),
     ]).then(([s, c, t]) => {
       if (!s && !c && !t) return;
-      setReadiness({
+      const next = {
         profileReady: Boolean(s?.profile?.name?.trim() && s?.profile?.phone?.trim()),
         cvReady: Boolean(c?.cvs?.some((x) => x.is_revoked !== 1)),
         templatesReady: Boolean((t?.templates?.length ?? 0) > 0),
-      });
+      };
+      setReadiness(next);
+      if (next.profileReady && next.cvReady && next.templatesReady) {
+        try { localStorage.setItem(READINESS_DONE_KEY, '1'); } catch { /* ignore */ }
+      }
     });
   }, []);
 
-  const handleSnooze = async (companyId: string, opts: { days?: number; clear?: boolean }) => {
+  const handleSnooze = async (companyId: string, opts: { days?: number; clear?: boolean; until?: string }) => {
     setBusyId(companyId);
     try {
       const res = await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
@@ -184,6 +197,29 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
     }
   };
 
+  // Zero-Guilt Backlog Triage: spreads stale overdue follow-ups across next 5 Saudi business days
+  const handleTriageBacklog = async () => {
+    if (!data?.dueFollowUps.length || triaging) return;
+    setTriaging(true);
+    try {
+      const items = data.dueFollowUps.slice(3); // keep top 3 urgent for today
+      for (let i = 0; i < items.length; i++) {
+        const dayOffset = (i % 5) + 1;
+        await apiFetchWithOfflineQueue(`/api/companies/${items[i].id}/snooze`, {
+          method: 'POST',
+          offlineLabel: 'توزيع متابعة',
+          body: JSON.stringify({ until: addSaudiBusinessDaysIso(dayOffset) }),
+        });
+      }
+      toastSuccess(`تم توزيع ${items.length} متابعة بهدوء على أيام العمل القادمة (الأحد–الخميس) ✓`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تنظيم المتأخرات');
+    } finally {
+      setTriaging(false);
+    }
+  };
+
   const st = data?.stats ?? {};
   const prog = data?.dailyProgress ?? { calls_today: 0, visits_today: 0, messages_today: 0 };
   const targets = data?.dailyTargets ?? { calls: 10, visits: 3, followups: 5 };
@@ -200,7 +236,16 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowSprint(true)}
+            className="touch-target px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-medium text-sm flex items-center gap-1.5 shadow-sm"
+          >
+            <PhoneCall className="w-4 h-4" />
+            <span>جلسة اتصالات</span>
+          </button>
+          <button
+            type="button"
             onClick={load}
+            aria-label="تحديث"
             className="touch-target px-3 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 flex items-center gap-1.5 text-sm"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -216,6 +261,21 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
           </button>
         </div>
       </div>
+
+      {/* Saudi Workweek / Prayer / Quiet-Hour Field Rhythm Hint */}
+      {rhythmHint && (
+        <div
+          className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+            rhythmHint.level === 'good'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+              : rhythmHint.level === 'pause'
+              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300'
+              : 'bg-stone-100 dark:bg-stone-900 border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300'
+          }`}
+        >
+          {rhythmHint.message}
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
@@ -476,14 +536,24 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
       {/* Due Follow-ups & Scheduled Visits */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <section className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-bold text-sm flex items-center gap-2">
               <CalendarClock className="w-4 h-4 text-amber-600" />
               <span>متابعات مستحقة اليوم</span>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-medium">
+                {data?.dueFollowUps.length ?? 0}
+              </span>
             </h3>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-medium">
-              {data?.dueFollowUps.length ?? 0}
-            </span>
+            {(data?.dueFollowUps.length ?? 0) >= 5 && (
+              <button
+                type="button"
+                disabled={triaging}
+                onClick={handleTriageBacklog}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-bold hover:bg-amber-100"
+              >
+                {triaging ? 'جارٍ التنظيم...' : 'توزيع المتأخرات'}
+              </button>
+            )}
           </div>
           {loading ? (
             <div className="h-24 rounded-xl bg-stone-100 dark:bg-stone-800 animate-pulse" />
@@ -532,19 +602,19 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
                       <button
                         type="button"
                         disabled={busyId === item.id}
-                        onClick={() => handleSnooze(item.id, { days: 1 })}
-                        className="px-2 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs inline-flex items-center gap-1 hover:bg-stone-200 dark:hover:bg-stone-700"
+                        onClick={() => handleSnooze(item.id, { until: addSaudiBusinessDaysIso(1) })}
+                        className="touch-target px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs inline-flex items-center gap-1 hover:bg-stone-200 dark:hover:bg-stone-700"
                       >
                         <Clock className="w-3 h-3" />
-                        <span>+1 يوم</span>
+                        <span>+1 يوم عمل</span>
                       </button>
                       <button
                         type="button"
                         disabled={busyId === item.id}
-                        onClick={() => handleSnooze(item.id, { days: 3 })}
-                        className="px-2 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs hover:bg-stone-200 dark:hover:bg-stone-700"
+                        onClick={() => handleSnooze(item.id, { until: addSaudiBusinessDaysIso(3) })}
+                        className="touch-target px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 text-xs hover:bg-stone-200 dark:hover:bg-stone-700"
                       >
-                        +3 أيام
+                        +3 أيام عمل
                       </button>
                       <button
                         type="button"
@@ -601,12 +671,23 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
                     <div className="font-medium text-sm truncate">{item.name_display}</div>
                     <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
                       {item.district || item.address || 'جدة'}
+                      {item.hub_building ? ` · ${item.hub_building.split('(')[0].trim()}` : ''}
+                      {item.work_hours ? ` · ${item.work_hours}` : ''}
                       {item.access_type && item.access_type !== 'unknown'
                         ? ` · ${ACCESS_TYPE_LABELS[item.access_type]}`
                         : ''}
                     </div>
                   </button>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {item.primary_phone && (
+                      <a
+                        href={`tel:${item.primary_phone}`}
+                        className="touch-target px-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-xs inline-flex items-center gap-1"
+                        aria-label="اتصال"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                      </a>
+                    )}
                     {item.next_follow_up_at && (
                       <button
                         type="button"
@@ -709,6 +790,16 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
           )}
         </section>
       </div>
+
+      {showSprint && (
+        <CallSprintModal
+          companies={[]}
+          preferPriority
+          onClose={() => setShowSprint(false)}
+          onLogged={load}
+          onOpenCompany={onOpenCompany}
+        />
+      )}
     </div>
   );
 }

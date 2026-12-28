@@ -515,6 +515,13 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
         follow_up_date: '',
         photo_data: '',
       });
+      const afterVisitTpl = templates.find((t) => t.stage === 'after_visit');
+      if (afterVisitTpl) setOutTemplateId(afterVisitTpl.id);
+      if (visitForm.met_person.trim()) setOutContactName(visitForm.met_person.trim());
+      setPostCallSuggestion({
+        label: 'تم تسجيل الزيارة! اضغط لإرسال رسالة شكر مع السيرة الذاتية (قالب بعد الزيارة)',
+        tab: 'outreach',
+      });
       setSubTab('overview');
       if (isQueuedResult(res)) {
         showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);

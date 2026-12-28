@@ -236,12 +236,17 @@ DEFAULT_SEARCH_QUERIES = [
 
 # Known Jeddah business towers / startup hubs for auto-tagging walk-in clusters (within ~250m)
 JEDDAH_HUB_BUILDINGS = [
-    ("Headquarters Business Park (HQ Tower)", 21.6223, 39.1088, re.compile(r"headquarters business|hq tower|برج المقر", re.I)),
-    ("King Road Tower (برج طريق الملك)", 21.6002, 39.1154, re.compile(r"king road tower|برج طريق الملك", re.I)),
+    ("Headquarters Business Park (HQ Tower)", 21.6223, 39.1088, re.compile(r"headquarters business|hq tower|برج المقر|الهيد\s*كوارترز", re.I)),
+    ("King Road Tower (برج طريق الملك)", 21.6002, 39.1154, re.compile(r"king['’]?s?\s*road tower|برج طريق الملك", re.I)),
     ("Emaar Square (إعمار سكوير)", 21.5035, 39.2185, re.compile(r"emaar square|إعمار سكوير|اعمار سكوير|jeddah gate", re.I)),
     ("Jameel Square (جميل سكوير)", 21.5529, 39.1462, re.compile(r"jameel square|جميل سكوير", re.I)),
     ("Zahran Business Center (مركز زهران للأعمال)", 21.5648, 39.1433, re.compile(r"zahran business|مركز زهران", re.I)),
     ("Al Murjanah Tower (برج المرجانة)", 21.5546, 39.1422, re.compile(r"murjanah tower|برج المرجان", re.I)),
+    ("Al Hayat Center / Tower (مركز الحياة)", 21.5474, 39.1566, re.compile(r"al\s*hayat|مركز الحياة|برج الحياة", re.I)),
+    ("Al Waleed Tower (برج الوليد)", 21.5425, 39.1670, re.compile(r"al\s*waleed|برج الوليد", re.I)),
+    ("Matbouli Plaza (متبولي بلازا)", 21.5450, 39.1610, re.compile(r"matbouli|متبولي بلازا", re.I)),
+    ("Salma Commercial Center (مركز سلمى)", 21.5510, 39.1585, re.compile(r"salma\s+(?:center|tower|commercial)|مركز سلمى", re.I)),
+    ("Servcorp / Regus Offices", 21.5500, 39.1450, re.compile(r"servcorp|سيرفكورب", re.I)),
     ("The Space (النهضة)", 21.6138, 39.1235, re.compile(r"the space jeddah|ذا سبيس", re.I)),
     ("Vibes Offices", 21.5670, 39.1560, re.compile(r"vibes offices|فايبز", re.I)),
     ("White Spaces", 21.5605, 39.1440, re.compile(r"white spaces|وايت سبيس", re.I)),

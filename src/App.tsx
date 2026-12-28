@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Layout, type NavTab } from './components/Layout';
 import { TodayPage } from './pages/TodayPage';
-import { CompaniesPage } from './pages/CompaniesPage';
-import { CompanyDetailPage } from './pages/CompanyDetailPage';
-import { TemplatesPage } from './pages/TemplatesPage';
-import { CvPage } from './pages/CvPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { MapPage } from './pages/MapPage';
-import { StatsPage } from './pages/StatsPage';
 import { useOfflineQueue } from './lib/offlineQueue';
+
+// Code-split heavy secondary pages so Today loads blazingly fast on Jeddah 4G
+const CompaniesPage = lazy(() => import('./pages/CompaniesPage').then((m) => ({ default: m.CompaniesPage })));
+const CompanyDetailPage = lazy(() => import('./pages/CompanyDetailPage').then((m) => ({ default: m.CompanyDetailPage })));
+const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
+const CvPage = lazy(() => import('./pages/CvPage').then((m) => ({ default: m.CvPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const MapPage = lazy(() => import('./pages/MapPage').then((m) => ({ default: m.MapPage })));
+const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
 
 const VALID_TABS = new Set<NavTab>(['today', 'companies', 'templates', 'cv', 'map', 'stats', 'settings']);
 
@@ -207,61 +209,70 @@ export default function App() {
       onRetryFailed={retryFailed}
       onDiscardFailed={discardFailed}
     >
-      {selectedCompanyId ? (
-        <CompanyDetailPage
-          key={selectedCompanyId}
-          companyId={selectedCompanyId}
-          onBack={handleBackFromCompany}
-        />
-      ) : activeTab === 'today' ? (
-        <TodayPage
-          onOpenCompany={handleOpenCompany}
-          onGoCompanies={(opts) => {
-            if (typeof opts === 'boolean') {
-              setOpenAddOnCompanies(opts);
-            } else if (opts) {
-              setOpenAddOnCompanies(Boolean(opts.openAdd));
-              setInitialCompanyFilter({
-                status: opts.status,
-                hiringStage: opts.hiringStage,
-                missingFollowUp: opts.missingFollowUp,
-              });
-            }
-            handleNavigate('companies');
-          }}
-          onStartTour={() => {
-            setAutoStartTour(true);
-            handleNavigate('map');
-          }}
-          onNavigateTab={(tab) => handleNavigate(tab)}
-        />
-      ) : activeTab === 'companies' ? (
-        <CompaniesPage
-          onOpenCompany={handleOpenCompany}
-          initialOpenAdd={openAddOnCompanies}
-          initialQuickAddText={quickAddText}
-          initialFilter={initialCompanyFilter}
-          onConsumedOpenAdd={() => {
-            setOpenAddOnCompanies(false);
-            setQuickAddText(null);
-          }}
-          onConsumedFilter={() => setInitialCompanyFilter(null)}
-        />
-      ) : activeTab === 'templates' ? (
-        <TemplatesPage />
-      ) : activeTab === 'cv' ? (
-        <CvPage onOpenCompany={handleOpenCompany} />
-      ) : activeTab === 'settings' ? (
-        <SettingsPage />
-      ) : activeTab === 'map' ? (
-        <MapPage
-          onOpenCompany={handleOpenCompany}
-          initialStartTour={autoStartTour}
-          onConsumedStartTour={() => setAutoStartTour(false)}
-        />
-      ) : (
-        <StatsPage onOpenCompany={handleOpenCompany} />
-      )}
+      <Suspense
+        fallback={
+          <div className="space-y-3 py-2">
+            <div className="h-24 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+            <div className="h-40 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 animate-pulse" />
+          </div>
+        }
+      >
+        {selectedCompanyId ? (
+          <CompanyDetailPage
+            key={selectedCompanyId}
+            companyId={selectedCompanyId}
+            onBack={handleBackFromCompany}
+          />
+        ) : activeTab === 'today' ? (
+          <TodayPage
+            onOpenCompany={handleOpenCompany}
+            onGoCompanies={(opts) => {
+              if (typeof opts === 'boolean') {
+                setOpenAddOnCompanies(opts);
+              } else if (opts) {
+                setOpenAddOnCompanies(Boolean(opts.openAdd));
+                setInitialCompanyFilter({
+                  status: opts.status,
+                  hiringStage: opts.hiringStage,
+                  missingFollowUp: opts.missingFollowUp,
+                });
+              }
+              handleNavigate('companies');
+            }}
+            onStartTour={() => {
+              setAutoStartTour(true);
+              handleNavigate('map');
+            }}
+            onNavigateTab={(tab) => handleNavigate(tab)}
+          />
+        ) : activeTab === 'companies' ? (
+          <CompaniesPage
+            onOpenCompany={handleOpenCompany}
+            initialOpenAdd={openAddOnCompanies}
+            initialQuickAddText={quickAddText}
+            initialFilter={initialCompanyFilter}
+            onConsumedOpenAdd={() => {
+              setOpenAddOnCompanies(false);
+              setQuickAddText(null);
+            }}
+            onConsumedFilter={() => setInitialCompanyFilter(null)}
+          />
+        ) : activeTab === 'templates' ? (
+          <TemplatesPage />
+        ) : activeTab === 'cv' ? (
+          <CvPage onOpenCompany={handleOpenCompany} />
+        ) : activeTab === 'settings' ? (
+          <SettingsPage />
+        ) : activeTab === 'map' ? (
+          <MapPage
+            onOpenCompany={handleOpenCompany}
+            initialStartTour={autoStartTour}
+            onConsumedStartTour={() => setAutoStartTour(false)}
+          />
+        ) : (
+          <StatsPage onOpenCompany={handleOpenCompany} />
+        )}
+      </Suspense>
     </Layout>
   );
 }

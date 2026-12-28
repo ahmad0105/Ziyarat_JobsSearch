@@ -129,6 +129,7 @@ export interface MapPin {
   district: string | null;
   address: string | null;
   hub_building: string | null;
+  floor_suite?: string | null;
   category: string | null;
   specialty: string | null;
   detected_tech_stack?: string | null;
