@@ -5,6 +5,7 @@ import {
   Building2,
   Calendar,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -115,7 +116,7 @@ interface TodayData {
 
 interface TodayPageProps {
   onOpenCompany: (id: string, initialTab?: 'overview' | 'call' | 'visit' | 'interview' | 'outreach') => void;
-  onGoCompanies: (opts?: boolean | { openAdd?: boolean; status?: string; hiringStage?: string; missingFollowUp?: boolean }) => void;
+  onGoCompanies: (opts?: boolean | { openAdd?: boolean; addMode?: 'manual' | 'paste' | 'scan'; status?: string; hiringStage?: string; missingFollowUp?: boolean }) => void;
   onStartTour?: () => void;
   onNavigateTab?: (tab: 'settings' | 'cv' | 'templates' | 'companies') => void;
 }
@@ -263,6 +264,16 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">تحديث</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onGoCompanies({ openAdd: true, addMode: 'scan' })}
+            aria-label="مسح كرت أو لوحة باب"
+            title="مسح كرت عمل / لوحة باب"
+            className="touch-target px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm flex items-center gap-1.5 shadow-sm"
+          >
+            <Camera className="w-4 h-4" />
+            <span className="hidden sm:inline">مسح كرت</span>
           </button>
           <button
             type="button"

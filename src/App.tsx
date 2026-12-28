@@ -109,6 +109,7 @@ export default function App() {
   const [returnTab, setReturnTab] = useState<NavTab>(initialRoute.tab);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialRoute.companyId);
   const [openAddOnCompanies, setOpenAddOnCompanies] = useState(Boolean(initialRoute.quickAddText));
+  const [openAddMode, setOpenAddMode] = useState<'manual' | 'paste' | 'scan'>('manual');
   const [quickAddText, setQuickAddText] = useState<string | null>(initialRoute.quickAddText);
   const [initialCompanyFilter, setInitialCompanyFilter] = useState<{ status?: string; hiringStage?: string; missingFollowUp?: boolean } | null>(
     initialRoute.initialStatus || initialRoute.initialHiringStage
@@ -256,8 +257,10 @@ export default function App() {
             onGoCompanies={(opts) => {
               if (typeof opts === 'boolean') {
                 setOpenAddOnCompanies(opts);
+                setOpenAddMode('manual');
               } else if (opts) {
                 setOpenAddOnCompanies(Boolean(opts.openAdd));
+                setOpenAddMode(opts.addMode ?? 'manual');
                 setInitialCompanyFilter({
                   status: opts.status,
                   hiringStage: opts.hiringStage,
@@ -276,10 +279,12 @@ export default function App() {
           <CompaniesPage
             onOpenCompany={handleOpenCompany}
             initialOpenAdd={openAddOnCompanies}
+            initialAddMode={openAddMode}
             initialQuickAddText={quickAddText}
             initialFilter={initialCompanyFilter}
             onConsumedOpenAdd={() => {
               setOpenAddOnCompanies(false);
+              setOpenAddMode('manual');
               setQuickAddText(null);
             }}
             onConsumedFilter={() => setInitialCompanyFilter(null)}

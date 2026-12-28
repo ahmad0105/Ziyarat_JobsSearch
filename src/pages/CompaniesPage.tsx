@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   ClipboardPaste,
   ExternalLink,
   Filter,
@@ -22,6 +23,8 @@ import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
 import { CallSprintModal } from '../components/CallSprintModal';
+import { GlobalCardScanTab } from '../components/GlobalCardScanTab';
+import type { CardScanResult } from '../lib/cardParser';
 import { useToast } from '../components/ToastConfirm';
 import type { Company, PhoneType } from '../../shared/types';
 import {
@@ -36,8 +39,9 @@ import {
 } from '../../shared/utils';
 
 interface CompaniesPageProps {
-  onOpenCompany: (id: string) => void;
+  onOpenCompany: (id: string, initialTab?: 'overview' | 'call' | 'visit' | 'interview' | 'outreach') => void;
   initialOpenAdd?: boolean;
+  initialAddMode?: 'manual' | 'paste' | 'scan';
   initialQuickAddText?: string | null;
   initialFilter?: { status?: string; hiringStage?: string; missingFollowUp?: boolean } | null;
   onConsumedOpenAdd?: () => void;
@@ -84,6 +88,7 @@ function loadSavedFilters(): Partial<SavedFilters> {
 export function CompaniesPage({
   onOpenCompany,
   initialOpenAdd,
+  initialAddMode = 'manual',
   initialQuickAddText,
   initialFilter,
   onConsumedOpenAdd,
@@ -124,7 +129,7 @@ export function CompaniesPage({
 
   // Modals
   const [showAdd, setShowAdd] = useState(Boolean(initialOpenAdd));
-  const [addMode, setAddMode] = useState<'manual' | 'paste'>('manual');
+  const [addMode, setAddMode] = useState<'manual' | 'paste' | 'scan'>(initialAddMode);
   const [pasteText, setPasteText] = useState('');
   const [addForm, setAddForm] = useState(() =>
     loadDraft('new_company', {
@@ -549,7 +554,21 @@ export function CompaniesPage({
           </button>
           <button
             type="button"
-            onClick={() => setShowAdd(true)}
+            onClick={() => {
+              setAddMode('scan');
+              setShowAdd(true);
+            }}
+            className="touch-target px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
+          >
+            <Camera className="w-4 h-4" />
+            <span>مسح كرت</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddMode('manual');
+              setShowAdd(true);
+            }}
             className="touch-target px-4 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium inline-flex items-center gap-1.5 shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -1196,7 +1215,7 @@ export function CompaniesPage({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-stone-100 dark:bg-stone-800">
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-stone-100 dark:bg-stone-800">
               <button
                 type="button"
                 onClick={() => setAddMode('manual')}
@@ -1206,15 +1225,58 @@ export function CompaniesPage({
               </button>
               <button
                 type="button"
+                onClick={() => setAddMode('scan')}
+                className={`py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 ${
+                  addMode === 'scan'
+                    ? 'bg-white dark:bg-stone-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>مسح كرت</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setAddMode('paste')}
                 className={`py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 ${addMode === 'paste' ? 'bg-white dark:bg-stone-900 shadow-xs' : ''}`}
               >
                 <ClipboardPaste className="w-3.5 h-3.5" />
-                <span>لصق نص (سجل/مقاول/لينكدإن)</span>
+                <span>لصق نص</span>
               </button>
             </div>
 
-            {addMode === 'paste' ? (
+            {addMode === 'scan' ? (
+              <GlobalCardScanTab
+                onOpenMatch={(companyId) => {
+                  setShowAdd(false);
+                  onOpenCompany(companyId, 'visit');
+                }}
+                onFillNewCompany={(res: CardScanResult) => {
+                  const hasArabic = /[\u0600-\u06FF]/.test(res.company_name ?? '');
+                  const noteParts = [
+                    res.person_name || res.person_role
+                      ? `جهة اتصال من الكرت: ${[res.person_name, res.person_role].filter(Boolean).join(' — ')}`
+                      : '',
+                    res.floor_suite ? `الطابق/المكتب: ${res.floor_suite}` : '',
+                    res.work_hours ? `الدوام: ${res.work_hours}` : '',
+                    res.linkedin_url ? `LinkedIn: ${res.linkedin_url}` : '',
+                    res.extra_notes ?? '',
+                  ].filter(Boolean);
+                  setAddForm((prev) => ({
+                    ...prev,
+                    name_ar: hasArabic && res.company_name ? res.company_name : prev.name_ar,
+                    name_en: !hasArabic && res.company_name ? res.company_name : prev.name_en,
+                    phone: res.phones[0]?.normalized ?? prev.phone,
+                    email: res.emails[0] ?? prev.email,
+                    website: res.website ?? prev.website,
+                    notes: noteParts.length ? noteParts.join('\n') : prev.notes,
+                    source_type: 'card_scan',
+                  }));
+                  setAddMode('manual');
+                  showToast('تمت تعبئة بيانات الكرت — راجعها واضغط حفظ ✓');
+                }}
+              />
+            ) : addMode === 'paste' ? (
               <div className="space-y-3">
                 <div className="flex justify-end">
                   <button

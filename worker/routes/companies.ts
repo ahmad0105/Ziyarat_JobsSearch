@@ -426,6 +426,183 @@ companiesRouter.get('/', async (c) => {
   });
 });
 
+// --- Smart Match Check (used by global business card / doorplate scanner) ---
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'hotmail.com', 'outlook.com', 'live.com',
+  'yahoo.com', 'icloud.com', 'me.com', 'proton.me', 'protonmail.com', 'aol.com',
+]);
+
+const GENERIC_NAME_WORDS = new Set([
+  'شركة', 'شركه', 'مؤسسة', 'مؤسسه', 'مجموعة', 'مجموعه', 'القابضة', 'القابضه',
+  'المحدودة', 'المحدوده', 'للتقنية', 'للتقنيه', 'للبرمجيات', 'للحلول', 'التقنية',
+  'الرقمية', 'الحديثة', 'العالمية', 'السعودية', 'جدة', 'جده', 'تجارة', 'وتقنية',
+  'co', 'company', 'ltd', 'llc', 'inc', 'corp', 'corporation', 'group', 'holding',
+  'tech', 'technology', 'technologies', 'solutions', 'systems', 'software', 'digital',
+  'services', 'information', 'it', 'saudi', 'arabia', 'jeddah', 'est', 'trading',
+]);
+
+function extractCoreNameTokens(name: string): string[] {
+  const norm = normalizeText(name);
+  if (!norm) return [];
+  return norm
+    .split(/[^a-z0-9\u0600-\u06FF]+/i)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !GENERIC_NAME_WORDS.has(t));
+}
+
+companiesRouter.post('/find-matches', async (c) => {
+  const body = await c.req.json<{
+    company_name?: string | null;
+    phones?: string[];
+    emails?: string[];
+    website?: string | null;
+  }>();
+
+  const db = c.env.DB;
+  const companyName = typeof body.company_name === 'string' ? body.company_name.trim() : '';
+  const normPhones = Array.from(
+    new Set(
+      (Array.isArray(body.phones) ? body.phones : [])
+        .map((p) => (typeof p === 'string' ? normalizeSaudiPhone(p) : null))
+        .filter((p): p is string => Boolean(p))
+    )
+  ).slice(0, 8);
+
+  const normEmails = Array.from(
+    new Set(
+      (Array.isArray(body.emails) ? body.emails : [])
+        .map((e) => (typeof e === 'string' && e.includes('@') ? e.trim().toLowerCase() : null))
+        .filter((e): e is string => Boolean(e))
+    )
+  ).slice(0, 8);
+
+  const domains = new Set<string>();
+  const siteDomain = extractDomain(typeof body.website === 'string' ? body.website : null);
+  if (siteDomain && !FREE_EMAIL_DOMAINS.has(siteDomain)) domains.add(siteDomain);
+  for (const em of normEmails) {
+    const d = extractDomain(`https://${em.split('@')[1]}`);
+    if (d && !FREE_EMAIL_DOMAINS.has(d)) domains.add(d);
+  }
+  const domainList = Array.from(domains).slice(0, 5);
+
+  interface MatchRow {
+    id: string;
+    name_display: string;
+    company_class: string;
+    district: string | null;
+    pipeline_status: string;
+    domain: string | null;
+    name_normalized: string | null;
+  }
+
+  const hits = new Map<string, { row: MatchRow; score: number; reasons: Set<string> }>();
+  const addHit = (row: MatchRow, score: number, reason: string) => {
+    const existing = hits.get(row.id);
+    if (existing) {
+      existing.score += score;
+      existing.reasons.add(reason);
+    } else {
+      hits.set(row.id, { row, score, reasons: new Set([reason]) });
+    }
+  };
+
+  // 1. Exact phone or email match in company_contacts
+  const contactValues = [...normPhones, ...normEmails];
+  if (contactValues.length > 0) {
+    const ph = contactValues.map(() => '?').join(',');
+    const res = await db
+      .prepare(
+        `SELECT DISTINCT c.id, c.name_display, c.company_class, c.district, c.pipeline_status, c.domain, c.name_normalized, cc.contact_type, cc.value
+         FROM company_contacts cc
+         JOIN companies c ON c.id = cc.company_id
+         WHERE cc.value IN (${ph})
+         LIMIT 15`
+      )
+      .bind(...contactValues)
+      .all<MatchRow & { contact_type: string; value: string }>();
+
+    for (const r of res.results) {
+      addHit(r, r.contact_type === 'phone' ? 95 : 90, r.contact_type === 'phone' ? `نفس الرقم (${r.value})` : `نفس الإيميل`);
+    }
+  }
+
+  // 2. Domain match (website or corporate email domain)
+  if (domainList.length > 0) {
+    const ph = domainList.map(() => '?').join(',');
+    const res = await db
+      .prepare(
+        `SELECT id, name_display, company_class, district, pipeline_status, domain, name_normalized
+         FROM companies
+         WHERE domain IN (${ph})
+         LIMIT 10`
+      )
+      .bind(...domainList)
+      .all<MatchRow>();
+    for (const r of res.results) {
+      addHit(r, 85, `نفس الدومين (${r.domain})`);
+    }
+  }
+
+  // 3. Normalized company name match
+  if (companyName) {
+    const exactNorm = normalizeText(companyName);
+    const tokens = extractCoreNameTokens(companyName).slice(0, 3);
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (exactNorm.length >= 3) {
+      conds.push(`name_normalized LIKE ?`);
+      params.push(`%${exactNorm}%`);
+    }
+    for (const t of tokens) {
+      conds.push(`name_normalized LIKE ?`);
+      params.push(`%${t}%`);
+    }
+
+    if (conds.length > 0) {
+      const res = await db
+        .prepare(
+          `SELECT id, name_display, company_class, district, pipeline_status, domain, name_normalized
+           FROM companies
+           WHERE ${conds.join(' OR ')}
+           LIMIT 25`
+        )
+        .bind(...params)
+        .all<MatchRow>();
+
+      for (const r of res.results) {
+        const rn = r.name_normalized ?? '';
+        if (exactNorm.length >= 3 && rn === exactNorm) {
+          addHit(r, 90, 'تطابق كامل للاسم');
+        } else if (exactNorm.length >= 3 && rn.includes(exactNorm)) {
+          addHit(r, 65, 'اسم مشابه جداً');
+        } else {
+          const matchedTokens = tokens.filter((t) => rn.includes(t));
+          if (matchedTokens.length >= Math.min(2, tokens.length) && matchedTokens.length > 0) {
+            addHit(r, 40 + matchedTokens.length * 10, `اسم مشابه (${matchedTokens.join(' ')})`);
+          }
+        }
+      }
+    }
+  }
+
+  const matches = Array.from(hits.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map(({ row, score, reasons }) => ({
+      id: row.id,
+      name_display: row.name_display,
+      company_class: row.company_class,
+      district: row.district,
+      pipeline_status: row.pipeline_status,
+      domain: row.domain,
+      score,
+      reasons: Array.from(reasons),
+    }));
+
+  return c.json({ matches });
+});
+
 // --- Create Company (Manual Add + Deduplication Check) ---
 companiesRouter.post('/', async (c) => {
   const body = await c.req.json<Record<string, unknown>>();
