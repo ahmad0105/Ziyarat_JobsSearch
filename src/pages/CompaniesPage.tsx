@@ -470,7 +470,22 @@ export function CompaniesPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showAdd, showImport, showDedup, showCallSprint]);
 
-  const activeFilterCount = [status, hiringStage, accessType, hiringSignal, district, hubBuilding, hasDev, hasPhone, hasEmail, phoneType, lastContact].filter(Boolean).length;
+  const activeFilterCount = [
+    status,
+    hiringStage,
+    accessType,
+    hiringSignal,
+    district,
+    hubBuilding,
+    hasDev,
+    hasPhone,
+    hasEmail,
+    phoneType,
+    lastContact,
+    missingFollowUp ? '1' : '',
+    geo ? '1' : '',
+    sort && sort !== 'fit_desc' ? sort : '',
+  ].filter(Boolean).length;
   const previewPhoneNorm = addForm.phone ? normalizeSaudiPhone(addForm.phone) : null;
   const previewPhoneType = previewPhoneNorm ? classifySaudiPhone(previewPhoneNorm) : null;
 
@@ -879,20 +894,62 @@ export function CompaniesPage({
                     <p className="text-[11px] text-stone-400 text-center py-4">فارغ</p>
                   ) : (
                     <div className="space-y-2">
-                      {colItems.map((comp) => (
-                        <button
-                          key={comp.id}
-                          type="button"
-                          onClick={() => onOpenCompany(comp.id)}
-                          className="w-full text-right p-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-teal-500 transition-colors space-y-1"
-                        >
-                          <div className="font-bold text-xs leading-snug">{comp.name_display}</div>
-                          <div className="text-[11px] text-stone-500 truncate">
-                            {comp.district || 'جدة'}
-                            {comp.primary_phone ? ` · ${comp.primary_phone}` : ''}
+                      {colItems.map((comp) => {
+                        const waDigits = (normalizeSaudiPhone(comp.primary_phone ?? '') ?? comp.primary_phone ?? '').replace(/\D/g, '');
+                        const isMobile = comp.primary_phone_type === 'mobile' || (!comp.primary_phone_type && (normalizeSaudiPhone(comp.primary_phone ?? '') ?? '').startsWith('+9665'));
+                        return (
+                          <div
+                            key={comp.id}
+                            className="w-full p-3 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 hover:border-teal-500 transition-colors space-y-2"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onOpenCompany(comp.id)}
+                              className="w-full text-right space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="font-bold text-xs leading-snug truncate">{comp.name_display}</div>
+                                {comp.do_not_contact === 1 && (
+                                  <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 font-medium">
+                                    عدم تواصل
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-stone-500 flex items-center gap-1.5 truncate">
+                                <span>{comp.district || 'جدة'}</span>
+                                {comp.primary_phone && (
+                                  <>
+                                    <span>·</span>
+                                    <bdi dir="ltr" className="font-mono">{comp.primary_phone}</bdi>
+                                  </>
+                                )}
+                              </div>
+                            </button>
+                            {comp.primary_phone && comp.do_not_contact !== 1 && (
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                <a
+                                  href={`tel:${comp.primary_phone}`}
+                                  className="flex-1 h-9 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-sky-100"
+                                >
+                                  <Phone className="w-3.5 h-3.5" />
+                                  <span>اتصال</span>
+                                </a>
+                                {isMobile && waDigits && (
+                                  <a
+                                    href={`https://wa.me/${waDigits}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="flex-1 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-emerald-100"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                    <span>واتساب</span>
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -961,18 +1018,18 @@ export function CompaniesPage({
                     {comp.ats_platform && (
                       <span
                         dir="ltr"
-                        className="text-[11px] px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-medium"
+                        className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 font-medium"
                       >
                         {comp.ats_platform}
                       </span>
                     )}
                     {comp.has_mobile_app === 1 && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-950/70 text-cyan-700 dark:text-cyan-300 font-medium">
+                      <span className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-950/70 text-cyan-700 dark:text-cyan-300 font-medium">
                         تطبيق جوال
                       </span>
                     )}
                     {comp.careers_url && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-medium">
+                      <span className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-medium">
                         رابط وظائف ✓
                       </span>
                     )}

@@ -478,7 +478,7 @@ export function CallSprintModal({
               </a>
               {cur.primary_phone_type === 'mobile' || (!cur.primary_phone_type && cur.primary_phone?.startsWith('+9665')) ? (
                 <a
-                  href={`https://wa.me/${waDigits}`}
+                  href={`https://wa.me/${waDigits}?text=${encodeURIComponent(`السلام عليكم فريق ${cur.name_display}، تشرفت بالتواصل معكم بخصوص فرص هندسة البرمجيات في جدة.`)}`}
                   target="_blank"
                   rel="noreferrer"
                   title={cur._waConsent === 1 ? 'موافقة واتساب موثّقة' : 'تنبيه: لم تُوثّق موافقة واتساب بعد'}

@@ -1,8 +1,10 @@
-import { Briefcase, Calendar, Trash2, Video } from 'lucide-react';
+import { useRef } from 'react';
+import { Briefcase, Calendar, MessageCircle, Trash2, Video } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { downloadIcsEvent } from '../../lib/ics';
 import { apiFetchWithOfflineQueue } from '../../lib/offlineQueue';
 import { useToast } from '../ToastConfirm';
+import { addSaudiBusinessDaysIso } from '../../../shared/saudiCalendar';
 import type { Company, InterviewOutcome, InterviewRecord, InterviewStage } from '../../../shared/types';
 import {
   INTERVIEW_OUTCOME_LABELS,
@@ -23,6 +25,7 @@ interface InterviewTabProps {
   setActionBusy: React.Dispatch<React.SetStateAction<boolean>>;
   showToast: (msg: string) => void;
   onReload: () => Promise<void>;
+  onOpenOutreachStage?: (stage: 'interview_confirm' | 'after_interview') => void;
 }
 
 const EMPTY_IV_FORM: InterviewFormState = {
@@ -49,12 +52,14 @@ export function InterviewTab({
   setActionBusy,
   showToast,
   onReload,
+  onOpenOutreachStage,
 }: InterviewTabProps) {
   const { confirm, toastError } = useToast();
+  const formRef = useRef<HTMLDivElement>(null);
 
   return (
     <div className="space-y-4">
-      <div className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
+      <div ref={formRef} className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-3">
         <h3 className="font-bold text-sm flex items-center gap-2">
           <Briefcase className="w-4 h-4 text-purple-600" />
           <span>تسجيل مقابلة أو اختبار تقني / عرض</span>
@@ -225,6 +230,7 @@ export function InterviewTab({
                           feedback: iv.feedback ?? '',
                           notes: iv.notes ?? '',
                         });
+                        formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }}
                       className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-stone-800 text-xs font-medium hover:bg-stone-200 dark:hover:bg-stone-700"
                     >
@@ -254,6 +260,40 @@ export function InterviewTab({
                   {iv.interviewers ? ` · ${iv.interviewers}` : ''}
                   {iv.salary_range ? ` · الراتب: ${iv.salary_range}` : ''}
                 </div>
+                {onOpenOutreachStage && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {iv.outcome === 'scheduled' && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenOutreachStage('interview_confirm')}
+                        className="px-2.5 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 text-[11px] font-medium inline-flex items-center gap-1 hover:bg-teal-100"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>رسالة تأكيد الموعد</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiFetchWithOfflineQueue(`/api/companies/${companyId}/snooze`, {
+                            method: 'POST',
+                            offlineLabel: 'جدولة متابعة بعد المقابلة',
+                            body: JSON.stringify({ until: addSaudiBusinessDaysIso(3) }),
+                          });
+                          showToast('تمت جدولة متابعة بعد 3 أيام عمل ✓');
+                        } catch {
+                          // still open outreach
+                        }
+                        onOpenOutreachStage('after_interview');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium inline-flex items-center gap-1 hover:bg-emerald-100"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      <span>شكر + متابعة (+3 أيام عمل)</span>
+                    </button>
+                  </div>
+                )}
                 {iv.feedback && <p className="text-xs text-stone-600 dark:text-stone-300">{iv.feedback}</p>}
               </div>
             ))}

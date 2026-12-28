@@ -812,22 +812,24 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
         </div>
       </div>
 
-      {/* Action Sub-Tabs */}
-      <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-stone-200/70 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+      {/* Action Sub-Tabs with compact activity counters */}
+      <div role="tablist" className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-stone-200/70 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
         {[
-          { id: 'overview', label: 'التفاصيل', icon: MapPin },
-          { id: 'call', label: 'مكالمة', icon: PhoneCall },
-          { id: 'visit', label: 'زيارة', icon: CheckCircle2 },
-          { id: 'interview', label: 'مقابلة', icon: Briefcase },
-          { id: 'outreach', label: 'رسالة', icon: MessageCircle },
+          { id: 'overview', label: 'التفاصيل', icon: MapPin, count: 0 },
+          { id: 'call', label: 'مكالمة', icon: PhoneCall, count: calls.length },
+          { id: 'visit', label: 'زيارة', icon: CheckCircle2, count: visits.length },
+          { id: 'interview', label: 'مقابلة', icon: Briefcase, count: (data.interviews ?? []).length },
+          { id: 'outreach', label: 'رسالة', icon: MessageCircle, count: messages.length },
         ].map((t) => {
           const Icon = t.icon;
           return (
             <button
               key={t.id}
               type="button"
+              role="tab"
+              aria-selected={subTab === t.id}
               onClick={() => setSubTab(t.id as SubTab)}
-              className={`touch-target rounded-xl text-[11px] sm:text-sm font-medium flex items-center justify-center gap-1 transition-colors ${
+              className={`relative touch-target rounded-xl text-[11px] sm:text-sm font-medium flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1 transition-colors ${
                 subTab === t.id
                   ? 'bg-white dark:bg-stone-800 text-teal-700 dark:text-teal-300 shadow-xs'
                   : 'text-stone-600 dark:text-stone-400'
@@ -835,6 +837,11 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
             >
               <Icon className="w-4 h-4 shrink-0" />
               <span>{t.label}</span>
+              {t.count > 0 && (
+                <span className="text-[10px] font-bold px-1 rounded-full bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 leading-tight">
+                  {t.count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1415,18 +1422,34 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                           <Pencil className="w-4 h-4" />
                         </button>
                         {ct.contact_type === 'phone' ? (
-                          <a
-                            href={`tel:${ct.value}`}
-                            className="touch-target w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center"
-                            aria-label="اتصال"
-                          >
-                            <Phone className="w-4 h-4" />
-                          </a>
+                          <>
+                            <a
+                              href={`tel:${ct.value}`}
+                              className="touch-target w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 flex items-center justify-center"
+                              aria-label="اتصال"
+                            >
+                              <Phone className="w-4 h-4" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOutChannel('whatsapp');
+                                setOutContactId(ct.id);
+                                setSubTab('outreach');
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="touch-target w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center"
+                              aria-label="رسالة واتساب لهذا الرقم"
+                              title="رسالة واتساب لهذا الرقم"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </button>
+                          </>
                         ) : (
                           <button
                             type="button"
-                            onClick={() => { setOutChannel('email'); setOutContactId(ct.id); setSubTab('outreach'); }}
-                            className="touch-target w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center"
+                            onClick={() => { setOutChannel('email'); setOutContactId(ct.id); setSubTab('outreach'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                            className="touch-target w-11 h-11 rounded-xl bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 flex items-center justify-center"
                             aria-label="إيميل"
                           >
                             <Mail className="w-4 h-4" />
@@ -1662,6 +1685,12 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           setActionBusy={setActionBusy}
           showToast={showToast}
           onReload={loadAll}
+          onOpenOutreachStage={(stage) => {
+            const match = templates.find((t) => t.stage === stage);
+            if (match) setOutTemplateId(match.id);
+            setSubTab('outreach');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
         />
       )}
 

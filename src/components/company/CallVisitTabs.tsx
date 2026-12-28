@@ -285,10 +285,11 @@ export function VisitTab({
       <div className="flex flex-wrap items-center gap-3">
         <label className="touch-target px-4 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
           <Camera className="w-4 h-4 text-teal-700" />
-          <span>إضافة صورة (تُضغط تلقائياً &lt; 200KB)</span>
+          <span>تصوير كرت العمل / صورة (&lt; 200KB)</span>
           <input
             type="file"
             accept="image/*"
+            capture="environment"
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) onPhotoUpload(f);

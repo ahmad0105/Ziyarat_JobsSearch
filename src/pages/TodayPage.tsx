@@ -333,6 +333,17 @@ export function TodayPage({ onOpenCompany, onGoCompanies, onStartTour, onNavigat
                       <span>اتصال</span>
                     </a>
                   )}
+                  {hv.primary_phone && (normalizeSaudiPhone(hv.primary_phone) ?? hv.primary_phone).startsWith('+9665') && (
+                    <a
+                      href={`https://wa.me/${(normalizeSaudiPhone(hv.primary_phone) ?? hv.primary_phone).replace(/\D/g, '')}?text=${encodeURIComponent(`السلام عليكم، أتواصل معكم بخصوص سيرتي الذاتية المرسلة لفريق ${hv.name_display} لوظيفة مهندس برمجيات. يسعدني تنسيق مكالمة أو مقابلة قصيرة هذا الأسبوع.`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="touch-target px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>واتساب</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => onOpenCompany(hv.id, 'outreach')}

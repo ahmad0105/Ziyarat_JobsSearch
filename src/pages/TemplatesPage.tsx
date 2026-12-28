@@ -214,6 +214,10 @@ export function TemplatesPage() {
                   github: 'https://github.com/username',
                   linkedin: 'https://linkedin.com/in/username',
                   phone: '+966500000000',
+                  tech_stack: 'React, TypeScript, Node.js',
+                  district: editing.lang === 'en' ? 'Al-Rawdah' : 'الروضة',
+                  hub_building: editing.lang === 'en' ? 'Headquarters Business Park' : 'برج الهيدكوارترز',
+                  referred_by: editing.lang === 'en' ? 'Eng. Khaled' : 'م. خالد',
                 }).text}
               </pre>
             </div>
@@ -270,8 +274,11 @@ export function TemplatesPage() {
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditing(t)}
-                  className="px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium"
+                  onClick={() => {
+                    setEditing(t);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="touch-target px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium"
                 >
                   تعديل
                 </button>

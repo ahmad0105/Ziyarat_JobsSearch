@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { WorkerEnv } from '../auth';
+import { addSaudiBusinessDaysIso } from '../../shared/saudiCalendar';
 
 export const activitiesRouter = new Hono<{ Bindings: WorkerEnv }>();
 
@@ -368,6 +369,17 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
     nextStatus = 'called';
   }
 
+  // Smart auto follow-up scheduling (prevents funnel leakage when user doesn't pick an explicit date)
+  const autoCallFollowUp =
+    outcome === 'no_answer' || outcome === 'call_later'
+      ? addSaudiBusinessDaysIso(2)
+      : outcome === 'send_email'
+        ? addSaudiBusinessDaysIso(3)
+        : outcome === 'visit_welcomed'
+          ? addSaudiBusinessDaysIso(1)
+          : null;
+  const effectiveFollowUp = appointmentAt ?? autoCallFollowUp;
+
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
@@ -390,7 +402,7 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, calledAt, appointmentAt, appointmentAt, now, now, companyId),
+      .bind(nextStatus, calledAt, effectiveFollowUp, effectiveFollowUp, now, now, companyId),
   ];
 
   if (contactId && (waConsent || contactPerson || contactRole)) {
@@ -464,7 +476,16 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
     nextDetectedStack = Array.from(existingSet.values()).join(', ') || null;
   }
 
-  const nextStatus = followUpDate ? 'follow_up' : 'visited';
+  const autoVisitFollowUp =
+    outcome === 'interested'
+      ? addSaudiBusinessDaysIso(2)
+      : outcome === 'worth_researching'
+        ? addSaudiBusinessDaysIso(3)
+        : outcome === 'visit_later'
+          ? addSaudiBusinessDaysIso(5)
+          : null;
+  const effectiveVisitFollowUp = followUpDate ?? autoVisitFollowUp;
+  const nextStatus = effectiveVisitFollowUp ? 'follow_up' : 'visited';
 
   await db.batch([
     db
@@ -489,7 +510,7 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, nextDetectedStack, visitedAt, followUpDate, followUpDate, now, now, companyId),
+      .bind(nextStatus, nextDetectedStack, visitedAt, effectiveVisitFollowUp, effectiveVisitFollowUp, now, now, companyId),
   ]);
 
   return c.json({ id, pipeline_status: nextStatus }, 201);
