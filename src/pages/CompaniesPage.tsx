@@ -146,6 +146,13 @@ export function CompaniesPage({
       has_developers: 'unknown',
       source_type: 'manual',
       notes: '',
+      floor_suite: '',
+      work_hours: '',
+      linkedin_url: '',
+      contact_owner_name: '',
+      contact_owner_role: '',
+      extra_phones: [] as string[],
+      extra_emails: [] as string[],
       lat: null as number | null,
       lng: null as number | null,
     })
@@ -179,10 +186,12 @@ export function CompaniesPage({
       if (initialQuickAddText) {
         setPasteText(initialQuickAddText);
         setAddMode('paste');
+      } else {
+        setAddMode(initialAddMode);
       }
       onConsumedOpenAdd?.();
     }
-  }, [initialOpenAdd, initialQuickAddText, onConsumedOpenAdd]);
+  }, [initialOpenAdd, initialAddMode, initialQuickAddText, onConsumedOpenAdd]);
 
   useEffect(() => {
     if (initialFilter) {
@@ -352,6 +361,9 @@ export function CompaniesPage({
         name_ar: '', name_en: '', company_class: 'A', district: '', address: '',
         phone: '', email: '', website: '', cr_number: '', specialty: '',
         has_developers: 'unknown', source_type: 'manual', notes: '',
+        floor_suite: '', work_hours: '', linkedin_url: '',
+        contact_owner_name: '', contact_owner_role: '',
+        extra_phones: [], extra_emails: [],
         lat: null, lng: null,
       });
       setShowAdd(false);
@@ -1257,23 +1269,34 @@ export function CompaniesPage({
                     res.person_name || res.person_role
                       ? `جهة اتصال من الكرت: ${[res.person_name, res.person_role].filter(Boolean).join(' — ')}`
                       : '',
-                    res.floor_suite ? `الطابق/المكتب: ${res.floor_suite}` : '',
-                    res.work_hours ? `الدوام: ${res.work_hours}` : '',
-                    res.linkedin_url ? `LinkedIn: ${res.linkedin_url}` : '',
                     res.extra_notes ?? '',
                   ].filter(Boolean);
-                  setAddForm((prev) => ({
-                    ...prev,
-                    name_ar: hasArabic && res.company_name ? res.company_name : prev.name_ar,
-                    name_en: !hasArabic && res.company_name ? res.company_name : prev.name_en,
-                    phone: res.phones[0]?.normalized ?? prev.phone,
-                    email: res.emails[0] ?? prev.email,
-                    website: res.website ?? prev.website,
-                    notes: noteParts.length ? noteParts.join('\n') : prev.notes,
+                  setAddForm({
+                    name_ar: hasArabic && res.company_name ? res.company_name : '',
+                    name_en: !hasArabic && res.company_name ? res.company_name : '',
+                    company_class: 'A',
+                    district: '',
+                    address: '',
+                    phone: res.phones[0]?.normalized ?? '',
+                    email: res.emails[0] ?? '',
+                    website: res.website ?? '',
+                    cr_number: '',
+                    specialty: '',
+                    has_developers: 'unknown',
                     source_type: 'card_scan',
-                  }));
+                    notes: noteParts.join('\n'),
+                    floor_suite: res.floor_suite ?? '',
+                    work_hours: res.work_hours ?? '',
+                    linkedin_url: res.linkedin_url ?? '',
+                    contact_owner_name: res.person_name ?? '',
+                    contact_owner_role: res.person_role ?? '',
+                    extra_phones: res.phones.slice(1).map((p) => p.normalized),
+                    extra_emails: res.emails.slice(1),
+                    lat: null,
+                    lng: null,
+                  });
                   setAddMode('manual');
-                  showToast('تمت تعبئة بيانات الكرت — راجعها واضغط حفظ ✓');
+                  showToast('تمت تعبئة كل بيانات الكرت — راجعها واضغط حفظ ✓');
                 }}
               />
             ) : addMode === 'paste' ? (
@@ -1419,6 +1442,20 @@ export function CompaniesPage({
                     className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-sm"
                   />
                 </div>
+
+                {(addForm.extra_phones.length > 0 || addForm.extra_emails.length > 0 || addForm.floor_suite || addForm.work_hours) && (
+                  <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] text-indigo-900 dark:text-indigo-200 space-y-1">
+                    <div className="font-bold">بيانات إضافية من الكرت ستُحفظ تلقائياً:</div>
+                    {addForm.extra_phones.length > 0 && (
+                      <div>أرقام إضافية: <bdi dir="ltr" className="font-mono">{addForm.extra_phones.join(' · ')}</bdi></div>
+                    )}
+                    {addForm.extra_emails.length > 0 && (
+                      <div>إيميلات إضافية: <bdi dir="ltr" className="font-mono">{addForm.extra_emails.join(' · ')}</bdi></div>
+                    )}
+                    {addForm.floor_suite && <div>الطابق / المكتب: {addForm.floor_suite}</div>}
+                    {addForm.work_hours && <div>الدوام: {addForm.work_hours}</div>}
+                  </div>
+                )}
 
                 {addError && (
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs space-y-2">

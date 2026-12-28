@@ -298,13 +298,18 @@ export function GlobalCardScanTab({ onOpenMatch, onFillNewCompany }: GlobalCardS
         </div>
       )}
 
-      {/* No Match Confirmed */}
-      {result && !scanning && !matching && matches.length === 0 && isOnline && (
-        <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-xs font-medium flex items-center gap-1.5">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>شركة جديدة! لا يوجد تطابق لها في قاعدة بياناتك الحالية.</span>
-        </div>
-      )}
+      {/* No Match Confirmed (only when searchable company info was actually extracted) */}
+      {result &&
+        !scanning &&
+        !matching &&
+        matches.length === 0 &&
+        isOnline &&
+        Boolean(result.company_name || result.phones.length > 0 || result.emails.length > 0 || result.website) && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-xs font-medium flex items-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>شركة جديدة! لا يوجد تطابق لها في قاعدة بياناتك الحالية.</span>
+          </div>
+        )}
 
       {/* Extracted Summary Preview */}
       {result && !scanning && (

@@ -472,22 +472,32 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* API Quota Usage (Phase 3 ready) */}
+      {/* API Quota Usage */}
       <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2">
-        <h3 className="font-bold text-sm">استهلاك حصص Google Places API (توقيت US Pacific)</h3>
+        <h3 className="font-bold text-sm">استهلاك حصص الـ API اليومية (توقيت US Pacific)</h3>
         <p className="text-xs text-stone-500">
-          الحدود المحمية: Text Search 30/يوم · Place Details 30/يوم و900/شهر.
+          الحدود المحمية: Gemini قراءة الكروت 25/يوم · Text Search 30/يوم · Place Details 30/يوم و900/شهر.
         </p>
         {usage.length === 0 ? (
           <p className="text-xs text-stone-400 py-2">لا يوجد استهلاك مسجل بعد (0 مكالمة API).</p>
         ) : (
           <div className="divide-y divide-stone-100 dark:divide-stone-800 text-xs">
-            {usage.map((u) => (
-              <div key={`${u.day}-${u.sku}`} className="py-1.5 flex justify-between">
-                <span>{u.day} · {u.sku}</span>
-                <span className="font-bold">{u.count}</span>
-              </div>
-            ))}
+            {usage.map((u) => {
+              const skuMeta: Record<string, { label: string; limit: number }> = {
+                gemini_card_scan: { label: 'Gemini قراءة الكروت', limit: 25 },
+                places_text_search: { label: 'Google Text Search', limit: 30 },
+                places_details: { label: 'Google Place Details', limit: 30 },
+              };
+              const meta = skuMeta[u.sku];
+              return (
+                <div key={`${u.day}-${u.sku}`} className="py-1.5 flex justify-between items-center gap-2">
+                  <span>{u.day} · {meta ? meta.label : u.sku}</span>
+                  <span className="font-bold" dir="ltr">
+                    {meta ? `${u.count} / ${meta.limit}` : u.count}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

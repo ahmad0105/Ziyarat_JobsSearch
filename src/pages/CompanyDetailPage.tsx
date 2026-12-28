@@ -32,6 +32,7 @@ import {
   type SubTab,
 } from '../components/company/types';
 import {
+  ApiError,
   apiFetch,
   clearDraft,
   compressPhotoUnder200KB,
@@ -560,9 +561,9 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
         });
         needsReload = true;
       } catch (err) {
-        // Ignore duplicate contact errors (409) gracefully
-        const msg = err instanceof Error ? err.message : '';
-        if (!msg.includes('موجود')) throw err;
+        // Ignore duplicate contact errors (409) gracefully so remaining contacts & company fields still save
+        if (err instanceof ApiError && err.status === 409) continue;
+        throw err;
       }
     }
 

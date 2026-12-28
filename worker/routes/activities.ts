@@ -369,7 +369,7 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
     nextStatus = 'called';
   }
 
-  // Smart auto follow-up scheduling (prevents funnel leakage when user doesn't pick an explicit date)
+  // Smart auto follow-up scheduling — ONLY fills if no future reminder/appointment is already scheduled
   const autoCallFollowUp =
     outcome === 'no_answer' || outcome === 'call_later'
       ? addSaudiBusinessDaysIso(2)
@@ -378,7 +378,6 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
         : outcome === 'visit_welcomed'
           ? addSaudiBusinessDaysIso(1)
           : null;
-  const effectiveFollowUp = appointmentAt ?? autoCallFollowUp;
 
   const stmts: D1PreparedStatement[] = [
     db
@@ -396,13 +395,14 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
           last_contact_at = ?,
           next_follow_up_at = CASE
             WHEN ? IS NOT NULL THEN ?
+            WHEN ? IS NOT NULL AND (next_follow_up_at IS NULL OR next_follow_up_at <= ?) THEN ?
             WHEN next_follow_up_at IS NOT NULL AND next_follow_up_at <= ? THEN NULL
             ELSE next_follow_up_at
           END,
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, calledAt, effectiveFollowUp, effectiveFollowUp, now, now, companyId),
+      .bind(nextStatus, calledAt, appointmentAt, appointmentAt, autoCallFollowUp, now, autoCallFollowUp, now, now, companyId),
   ];
 
   if (contactId && (waConsent || contactPerson || contactRole)) {
@@ -484,8 +484,7 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
         : outcome === 'visit_later'
           ? addSaudiBusinessDaysIso(5)
           : null;
-  const effectiveVisitFollowUp = followUpDate ?? autoVisitFollowUp;
-  const nextStatus = effectiveVisitFollowUp ? 'follow_up' : 'visited';
+  const nextStatus = followUpDate || autoVisitFollowUp ? 'follow_up' : 'visited';
 
   await db.batch([
     db
@@ -504,13 +503,14 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
           last_contact_at = ?,
           next_follow_up_at = CASE
             WHEN ? IS NOT NULL THEN ?
+            WHEN ? IS NOT NULL AND (next_follow_up_at IS NULL OR next_follow_up_at <= ?) THEN ?
             WHEN next_follow_up_at IS NOT NULL AND next_follow_up_at <= ? THEN NULL
             ELSE next_follow_up_at
           END,
           updated_at = ?
          WHERE id = ?`
       )
-      .bind(nextStatus, nextDetectedStack, visitedAt, effectiveVisitFollowUp, effectiveVisitFollowUp, now, now, companyId),
+      .bind(nextStatus, nextDetectedStack, visitedAt, followUpDate, followUpDate, autoVisitFollowUp, now, autoVisitFollowUp, now, now, companyId),
   ]);
 
   return c.json({ id, pipeline_status: nextStatus }, 201);

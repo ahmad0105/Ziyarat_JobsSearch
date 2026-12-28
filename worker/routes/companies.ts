@@ -436,10 +436,19 @@ const GENERIC_NAME_WORDS = new Set([
   'شركة', 'شركه', 'مؤسسة', 'مؤسسه', 'مجموعة', 'مجموعه', 'القابضة', 'القابضه',
   'المحدودة', 'المحدوده', 'للتقنية', 'للتقنيه', 'للبرمجيات', 'للحلول', 'التقنية',
   'الرقمية', 'الحديثة', 'العالمية', 'السعودية', 'جدة', 'جده', 'تجارة', 'وتقنية',
+  'سحابة', 'سحابية', 'سحابيه', 'كلاود', 'تطوير', 'برمجة', 'برمجيات', 'خدمات', 'حلول', 'انظمة', 'أنظمة', 'نظم', 'معلومات', 'شبكات', 'ذكية', 'ذكيه',
   'co', 'company', 'ltd', 'llc', 'inc', 'corp', 'corporation', 'group', 'holding',
   'tech', 'technology', 'technologies', 'solutions', 'systems', 'software', 'digital',
   'services', 'information', 'it', 'saudi', 'arabia', 'jeddah', 'est', 'trading',
+  'cloud', 'data', 'ai', 'smart', 'web', 'app', 'apps', 'mobile', 'cyber', 'security',
+  'network', 'networks', 'soft', 'info', 'media', 'studio', 'studios', 'agency',
+  'global', 'international', 'middle', 'east', 'arab', 'kingdom', 'ksa', 'and', 'for', 'the',
+  'labs', 'lab', 'hub', 'zone', 'plus', 'pro', 'net', 'com', 'online', 'design', 'creative',
 ]);
+
+function escapeLike(input: string): string {
+  return input.replace(/[%_\\]/g, '\\$&');
+}
 
 function extractCoreNameTokens(name: string): string[] {
   const norm = normalizeText(name);
@@ -506,19 +515,28 @@ companiesRouter.post('/find-matches', async (c) => {
     }
   };
 
-  // 1. Exact phone or email match in company_contacts
-  const contactValues = [...normPhones, ...normEmails];
-  if (contactValues.length > 0) {
-    const ph = contactValues.map(() => '?').join(',');
+  // 1. Exact phone or email match in company_contacts (case-insensitive for emails)
+  const contactParams = [...normPhones, ...normEmails];
+  if (contactParams.length > 0) {
+    const conds: string[] = [];
+    const bindArgs: string[] = [];
+    if (normPhones.length > 0) {
+      conds.push(`(cc.contact_type = 'phone' AND cc.value IN (${normPhones.map(() => '?').join(',')}))`);
+      bindArgs.push(...normPhones);
+    }
+    if (normEmails.length > 0) {
+      conds.push(`(cc.contact_type = 'email' AND LOWER(cc.value) IN (${normEmails.map(() => '?').join(',')}))`);
+      bindArgs.push(...normEmails);
+    }
     const res = await db
       .prepare(
         `SELECT DISTINCT c.id, c.name_display, c.company_class, c.district, c.pipeline_status, c.domain, c.name_normalized, cc.contact_type, cc.value
          FROM company_contacts cc
          JOIN companies c ON c.id = cc.company_id
-         WHERE cc.value IN (${ph})
+         WHERE ${conds.join(' OR ')}
          LIMIT 15`
       )
-      .bind(...contactValues)
+      .bind(...bindArgs)
       .all<MatchRow & { contact_type: string; value: string }>();
 
     for (const r of res.results) {
@@ -543,20 +561,20 @@ companiesRouter.post('/find-matches', async (c) => {
     }
   }
 
-  // 3. Normalized company name match
+  // 3. Normalized company name match (strict enough to avoid generic-word false positives)
   if (companyName) {
     const exactNorm = normalizeText(companyName);
-    const tokens = extractCoreNameTokens(companyName).slice(0, 3);
+    const tokens = extractCoreNameTokens(companyName).slice(0, 4);
     const conds: string[] = [];
     const params: unknown[] = [];
 
-    if (exactNorm.length >= 3) {
-      conds.push(`name_normalized LIKE ?`);
-      params.push(`%${exactNorm}%`);
+    if (exactNorm.length >= 4) {
+      conds.push(`name_normalized LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(exactNorm)}%`);
     }
     for (const t of tokens) {
-      conds.push(`name_normalized LIKE ?`);
-      params.push(`%${t}%`);
+      conds.push(`name_normalized LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(t)}%`);
     }
 
     if (conds.length > 0) {
@@ -572,13 +590,14 @@ companiesRouter.post('/find-matches', async (c) => {
 
       for (const r of res.results) {
         const rn = r.name_normalized ?? '';
-        if (exactNorm.length >= 3 && rn === exactNorm) {
+        if (exactNorm.length >= 4 && rn === exactNorm) {
           addHit(r, 90, 'تطابق كامل للاسم');
-        } else if (exactNorm.length >= 3 && rn.includes(exactNorm)) {
+        } else if (exactNorm.length >= 5 && rn.includes(exactNorm)) {
           addHit(r, 65, 'اسم مشابه جداً');
-        } else {
+        } else if (tokens.length > 0) {
           const matchedTokens = tokens.filter((t) => rn.includes(t));
-          if (matchedTokens.length >= Math.min(2, tokens.length) && matchedTokens.length > 0) {
+          const needed = tokens.length === 1 ? 1 : 2;
+          if (matchedTokens.length >= needed && (matchedTokens.length > 1 || matchedTokens[0].length >= 5)) {
             addHit(r, 40 + matchedTokens.length * 10, `اسم مشابه (${matchedTokens.join(' ')})`);
           }
         }
@@ -624,21 +643,46 @@ companiesRouter.post('/', async (c) => {
   const category = typeof body.category === 'string' ? body.category.trim() || null : null;
   const specialty = typeof body.specialty === 'string' ? body.specialty.trim() || null : null;
   const notes = typeof body.notes === 'string' ? body.notes.trim() || null : null;
+  const floorSuite = typeof body.floor_suite === 'string' ? body.floor_suite.trim() || null : null;
+  const workHours = typeof body.work_hours === 'string' ? body.work_hours.trim() || null : null;
+  const linkedinUrl = typeof body.linkedin_url === 'string' ? body.linkedin_url.trim() || null : null;
+  const contactOwnerName = typeof body.contact_owner_name === 'string' ? body.contact_owner_name.trim() || null : null;
+  const contactOwnerRole = typeof body.contact_owner_role === 'string' ? body.contact_owner_role.trim() || null : null;
   const sourceType = typeof body.source_type === 'string' ? body.source_type.trim() || 'manual' : 'manual';
   const sourceUrl = typeof body.source_url === 'string' ? body.source_url.trim() || null : null;
   const lat = typeof body.lat === 'number' && !Number.isNaN(body.lat) ? body.lat : null;
   const lng = typeof body.lng === 'number' && !Number.isNaN(body.lng) ? body.lng : null;
   const force = Boolean(body.force);
 
-  const phonesRaw = Array.isArray(body.phones) ? body.phones : typeof body.phone === 'string' && body.phone ? [body.phone] : [];
-  const emailsRaw = Array.isArray(body.emails) ? body.emails : typeof body.email === 'string' && body.email ? [body.email] : [];
+  const phonesRaw = Array.isArray(body.phones)
+    ? body.phones
+    : typeof body.phone === 'string' && body.phone
+      ? [body.phone, ...(Array.isArray(body.extra_phones) ? body.extra_phones : [])]
+      : Array.isArray(body.extra_phones)
+        ? body.extra_phones
+        : [];
+  const emailsRaw = Array.isArray(body.emails)
+    ? body.emails
+    : typeof body.email === 'string' && body.email
+      ? [body.email, ...(Array.isArray(body.extra_emails) ? body.extra_emails : [])]
+      : Array.isArray(body.extra_emails)
+        ? body.extra_emails
+        : [];
 
-  const normPhones = phonesRaw
-    .map((p) => (typeof p === 'string' ? normalizeSaudiPhone(p) : null))
-    .filter((p): p is string => Boolean(p));
-  const normEmails = emailsRaw
-    .map((e) => (typeof e === 'string' && e.includes('@') ? e.trim().toLowerCase() : null))
-    .filter((e): e is string => Boolean(e));
+  const normPhones = Array.from(
+    new Set(
+      phonesRaw
+        .map((p) => (typeof p === 'string' ? normalizeSaudiPhone(p) : null))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+  const normEmails = Array.from(
+    new Set(
+      emailsRaw
+        .map((e) => (typeof e === 'string' && e.includes('@') ? e.trim().toLowerCase() : null))
+        .filter((e): e is string => Boolean(e))
+    )
+  );
 
   const nameNormalized = normalizeText(`${nameAr} ${nameEn} ${nameDisplay}`);
   const db = c.env.DB;
@@ -692,14 +736,17 @@ companiesRouter.post('/', async (c) => {
         `INSERT INTO companies (
           id, name_ar, name_en, name_display, name_normalized, category, specialty,
           company_class, class_override, filter_reason, cr_number, district, address,
+          floor_suite, work_hours, linkedin_url,
           lat, lng, coords_source, website, domain, has_developers, pipeline_status,
           notes, source_type, source_url, fetched_at, last_verified, edited_fields,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'manual_add', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, '[]', ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'manual_add', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, '[]', ?, ?)`
       )
       .bind(
         id, nameAr || null, nameEn || null, nameDisplay, nameNormalized, category, specialty,
-        companyClass, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
+        companyClass, crNumber, district, address,
+        floorSuite, workHours, linkedinUrl,
+        lat, lng, lat !== null ? sourceType : null,
         website, domain, hasDev, notes, sourceType, sourceUrl, now, now, now, now
       ),
   ];
@@ -709,11 +756,11 @@ companiesRouter.post('/', async (c) => {
       db
         .prepare(
           `INSERT OR IGNORE INTO company_contacts (
-            id, company_id, contact_type, value, phone_type, is_primary,
+            id, company_id, contact_type, value, phone_type, owner_name, owner_role, is_primary,
             source_type, source_url, fetched_at, last_verified, created_at, updated_at
-          ) VALUES (?, ?, 'phone', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, 'phone', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .bind(crypto.randomUUID(), id, ph, classifySaudiPhone(ph), idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
+        .bind(crypto.randomUUID(), id, ph, classifySaudiPhone(ph), contactOwnerName, contactOwnerRole, idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
     );
   });
 
@@ -722,11 +769,11 @@ companiesRouter.post('/', async (c) => {
       db
         .prepare(
           `INSERT OR IGNORE INTO company_contacts (
-            id, company_id, contact_type, value, phone_type, is_primary,
+            id, company_id, contact_type, value, phone_type, owner_name, owner_role, is_primary,
             source_type, source_url, fetched_at, last_verified, created_at, updated_at
-          ) VALUES (?, ?, 'email', ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, 'email', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .bind(crypto.randomUUID(), id, em, idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
+        .bind(crypto.randomUUID(), id, em, contactOwnerName, contactOwnerRole, idx === 0 ? 1 : 0, sourceType, sourceUrl, now, now, now, now)
     );
   });
 
