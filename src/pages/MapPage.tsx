@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { buildMultiStopGoogleMapsUrl, optimizeRoute } from '../lib/ics';
 import type { MapPin as MapPinItem, PipelineStatus } from '../../shared/types';
 import {
@@ -213,7 +214,10 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   const [visibleLimit, setVisibleLimit] = useState(30);
 
   // User location for sorting nearest companies in fallback or centering map
-  const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(() => {
+    const cached = loadLastKnownGeo(30 * 60_000);
+    return cached ? { lat: cached.lat, lng: cached.lng } : null;
+  });
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
 
@@ -539,31 +543,27 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
 
   const handleLocateMe = () => {
     setGeoError(null);
-    if (!navigator.geolocation) {
-      setGeoError('تم رفض صلاحية الموقع — يمكنك اختيار الحي من الفلتر');
-      districtSelectRef.current?.focus();
-      return;
-    }
     setGeoLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setUserPos(coords);
+    requestCurrentPosition(
+      (coords) => {
+        const pt = { lat: coords.lat, lng: coords.lng };
+        setUserPos(pt);
         setGeoLoading(false);
         if (mapRef.current) {
-          mapRef.current.panTo(coords);
+          mapRef.current.panTo(pt);
           const curZoom = mapRef.current.getZoom();
           if (typeof curZoom !== 'number' || curZoom < 13) {
             mapRef.current.setZoom(13);
           }
         }
       },
-      () => {
+      (msg, err) => {
         setGeoLoading(false);
-        setGeoError('تم رفض صلاحية الموقع — يمكنك اختيار الحي من الفلتر');
-        districtSelectRef.current?.focus();
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+        setGeoError(msg);
+        if (err?.code === 1) {
+          districtSelectRef.current?.focus();
+        }
+      }
     );
   };
 

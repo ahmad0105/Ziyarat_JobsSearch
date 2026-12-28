@@ -38,6 +38,7 @@ import {
   loadDraft,
   saveDraft,
 } from '../lib/api';
+import { requestCurrentPosition } from '../lib/geo';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { useToast } from '../components/ToastConfirm';
 import type {
@@ -309,23 +310,20 @@ export function CompanyDetailPage({ companyId, onBack }: CompanyDetailPageProps)
   };
 
   const handleSaveMyLocation = () => {
-    if (!navigator.geolocation) {
-      toastError('المتصفح لا يدعم تحديد الموقع');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
+    requestCurrentPosition(
+      async (coords) => {
         await patchCompany(
           {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
+            lat: Number(coords.lat.toFixed(6)),
+            lng: Number(coords.lng.toFixed(6)),
             coords_source: 'gps_visit',
             last_verified: new Date().toISOString(),
           },
           'تم حفظ موقعك الحالي كموقع الشركة ✓'
         );
       },
-      () => toastError('تعذر الحصول على الموقع الحالي')
+      (msg) => toastError(msg),
+      { exactForSave: true }
     );
   };
 

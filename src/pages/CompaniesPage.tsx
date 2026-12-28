@@ -18,6 +18,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
+import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { DedupModal } from '../components/DedupModal';
 import { CallSprintModal } from '../components/CallSprintModal';
@@ -291,24 +292,24 @@ export function CompaniesPage({
       setGeoError(null);
       return;
     }
-    if (!navigator.geolocation) {
-      setGeoError('المتصفح لا يدعم تحديد الموقع — يمكنك اختيار الحي من الفلاتر.');
-      setShowFilters(true);
-      return;
+    const cached = loadLastKnownGeo(10 * 60_000);
+    if (cached) {
+      setGeo({ lat: cached.lat, lng: cached.lng, maxKm: 15 });
     }
     setGeoLoading(true);
     setGeoError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude, maxKm: 15 });
+    requestCurrentPosition(
+      (coords) => {
+        setGeo({ lat: coords.lat, lng: coords.lng, maxKm: 15 });
         setGeoLoading(false);
       },
-      () => {
+      (msg) => {
         setGeoLoading(false);
-        setGeoError('تم رفض صلاحية الموقع — اختر الحي من الفلاتر أدناه.');
-        setShowFilters(true);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+        if (!cached) {
+          setGeoError(msg);
+          setShowFilters(true);
+        }
+      }
     );
   };
 

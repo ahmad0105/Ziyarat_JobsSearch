@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'ziyarat-shell-v4';
+const SHELL_CACHE = 'ziyarat-shell-v5';
 const API_CACHE = 'ziyarat-api-v1';
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
@@ -77,7 +77,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Shell & static assets: network-first, fallback to cache
+  // Immutable hashed Vite assets (/assets/*): cache-first for near-zero bandwidth & instant startup
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then((cache) =>
+        cache.match(event.request).then((cached) => {
+          if (cached) return cached;
+          return fetch(event.request).then((res) => {
+            if (res.ok && !res.redirected && res.type === 'basic') {
+              cache.put(event.request, res.clone());
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Shell & HTML: network-first so new deployments appear immediately, fallback to cache
   event.respondWith(
     fetch(event.request)
       .then((res) => {
