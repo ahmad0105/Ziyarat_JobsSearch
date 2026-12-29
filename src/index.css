@@ -27,6 +27,11 @@
   }
 }
 
+/* Prevent Tailwind v4 space-y-* (margin-block-end) from shifting fixed overlays off viewport edges */
+.fixed.inset-0 {
+  margin: 0;
+}
+
 /* Minimum 44px accessible touch target helper */
 .touch-target {
   min-height: 44px;
