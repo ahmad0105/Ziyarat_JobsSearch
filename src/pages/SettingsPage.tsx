@@ -44,6 +44,7 @@ export function SettingsPage() {
   const [kwApplying, setKwApplying] = useState(false);
   const [kwIncludeOverridden, setKwIncludeOverridden] = useState(false);
   const [kwIncludeWithActivity, setKwIncludeWithActivity] = useState(false);
+  const [kwIncludeNotes, setKwIncludeNotes] = useState(false);
   const [kwMatches, setKwMatches] = useState<
     Array<{
       id: string;
@@ -54,6 +55,7 @@ export function SettingsPage() {
       class_override: number;
       has_activity: boolean;
       matched_keywords: string[];
+      matched_in?: string[];
     }> | null
   >(null);
   const [kwSelectedIds, setKwSelectedIds] = useState<Set<string>>(new Set());
@@ -79,6 +81,7 @@ export function SettingsPage() {
           keywords: keywordsText.exclude,
           include_overridden: kwIncludeOverridden,
           include_with_activity: kwIncludeWithActivity,
+          include_notes: kwIncludeNotes,
         }),
       });
       setKwMatches(res.matches);
@@ -436,6 +439,15 @@ export function SettingsPage() {
                 />
                 <span>شمل من عليها تواصل</span>
               </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={kwIncludeNotes}
+                  onChange={(e) => setKwIncludeNotes(e.target.checked)}
+                  className="w-4 h-4 rounded"
+                />
+                <span>البحث داخل الملاحظات والعنوان</span>
+              </label>
             </div>
             <button
               type="button"
@@ -514,6 +526,11 @@ export function SettingsPage() {
                                 {kw}
                               </span>
                             ))}
+                            {(m.matched_in?.length ?? 0) > 0 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500">
+                                في: {m.matched_in!.join('، ')}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </label>

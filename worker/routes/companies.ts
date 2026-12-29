@@ -1547,21 +1547,35 @@ async function resolveExcludeKeywords(db: D1Database, input?: unknown): Promise<
   return out.slice(0, 80);
 }
 
-function matchExcludeKeywords(row: KwCandidateRow, keywords: { raw: string; norm: string }[]): string[] {
-  const haystack = normalizeText(
-    [row.name_display, row.name_normalized, row.category, row.specialty, row.address, row.domain, row.notes]
-      .filter(Boolean)
-      .join(' ')
-  );
-  if (!haystack) return [];
-  const padded = ` ${haystack} `;
-  const hits: string[] = [];
-  for (const kw of keywords) {
-    // Match short words (<=3 chars) as whole words to prevent false positives like "cat" inside "education"
-    const isHit = kw.norm.length <= 3 ? padded.includes(` ${kw.norm} `) : haystack.includes(kw.norm);
-    if (isHit) hits.push(kw.raw);
+function matchExcludeKeywords(
+  row: KwCandidateRow,
+  keywords: { raw: string; norm: string }[],
+  includeNotes: boolean
+): { matched: string[]; matchedIn: string[] } {
+  const fields: { label: string; text: string }[] = [
+    { label: 'الاسم', text: normalizeText([row.name_display, row.name_normalized].filter(Boolean).join(' ')) },
+    { label: 'الفئة', text: normalizeText(row.category ?? '') },
+    { label: 'التخصص', text: normalizeText(row.specialty ?? '') },
+    { label: 'الدومين', text: normalizeText(row.domain ?? '') },
+  ];
+  if (includeNotes) {
+    fields.push({ label: 'العنوان', text: normalizeText(row.address ?? '') });
+    fields.push({ label: 'الملاحظات', text: normalizeText(row.notes ?? '') });
   }
-  return hits;
+  const hits = new Set<string>();
+  const fieldsHit = new Set<string>();
+  for (const kw of keywords) {
+    for (const f of fields) {
+      if (!f.text) continue;
+      const padded = ` ${f.text} `;
+      const isHit = kw.norm.length <= 3 ? padded.includes(` ${kw.norm} `) : f.text.includes(kw.norm);
+      if (isHit) {
+        hits.add(kw.raw);
+        fieldsHit.add(f.label);
+      }
+    }
+  }
+  return { matched: Array.from(hits), matchedIn: Array.from(fieldsHit) };
 }
 
 companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
@@ -1569,6 +1583,7 @@ companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
     keywords?: string[] | string;
     include_overridden?: boolean;
     include_with_activity?: boolean;
+    include_notes?: boolean;
   }>();
   const db = c.env.DB;
   const rawKeywords = await resolveExcludeKeywords(db, body.keywords);
@@ -1591,6 +1606,7 @@ companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
 
   const includeOverridden = Boolean(body.include_overridden);
   const includeWithActivity = Boolean(body.include_with_activity);
+  const includeNotes = Boolean(body.include_notes);
   const matches: Array<{
     id: string;
     name_display: string;
@@ -1600,13 +1616,14 @@ companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
     class_override: number;
     has_activity: boolean;
     matched_keywords: string[];
+    matched_in: string[];
   }> = [];
 
   for (const row of res.results) {
     if (!includeOverridden && row.class_override === 1) continue;
     const hasActivity = row.calls_cnt + row.visits_cnt + row.interviews_cnt > 0;
     if (!includeWithActivity && hasActivity) continue;
-    const matched = matchExcludeKeywords(row, keywords);
+    const { matched, matchedIn } = matchExcludeKeywords(row, keywords, includeNotes);
     if (matched.length > 0) {
       matches.push({
         id: row.id,
@@ -1617,6 +1634,7 @@ companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
         class_override: row.class_override,
         has_activity: hasActivity,
         matched_keywords: matched,
+        matched_in: matchedIn,
       });
     }
   }
@@ -1640,6 +1658,7 @@ companiesRouter.post('/exclude-by-keywords/apply', async (c) => {
         .prepare(
           `UPDATE companies
            SET company_class = 'excluded',
+               class_override = 1,
                filter_reason = ?,
                updated_at = ?
            WHERE id = ? AND company_class != 'excluded'`

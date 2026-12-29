@@ -248,7 +248,7 @@ const JEDDAH_DISTRICT_PATTERNS: [string, RegExp][] = [
 export function parsePastedText(text: string) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const rawPhones = text.match(
-    /(?:\+966|00966|966)[\s\-().]*[15]\d(?:[\s\-().]*\d){7}|(?<!\d)0[15]\d(?:[\s\-().]*\d){7}(?!\d)|(?<!\d)(?:9200|800)(?:[\s\-().]*\d){5,7}(?!\d)|\+\d{1,3}[\s\-().]*(?:\d[\s\-().]*){7,12}/g
+    /(?:\+966|00966|966)[ \t\-().]*[15]\d(?:[ \t\-().]*\d){7}|(?<!\d)0[15]\d(?:[ \t\-().]*\d){7}(?!\d)|(?<!\d)(?:9200|800)(?:[ \t\-().]*\d){5,7}(?!\d)|\+\d{1,3}[ \t\-().]*(?:\d[ \t\-().]*){7,12}/g
   ) ?? [];
   const seenPhones = new Set<string>();
   const phones: string[] = [];

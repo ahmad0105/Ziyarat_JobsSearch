@@ -308,7 +308,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
     setOutMissing(Array.from(new Set([...renderedBody.missingVars, ...renderedSubj.missingVars])));
   }, [outTemplateId, outCvId, outContactName, outActivity, data, templates, cvs, profile, companyId]);
 
-  const patchCompany = async (patch: Record<string, unknown>, msg?: string) => {
+  const patchCompany = async (patch: Record<string, unknown>, msg?: string): Promise<boolean> => {
     try {
       const res = await apiFetchWithOfflineQueue<{ company: Company }>(`/api/companies/${companyId}`, {
         method: 'PATCH',
@@ -318,12 +318,15 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
       if (isQueuedResult(res)) {
         setData((prev) => (prev ? { ...prev, company: { ...prev.company, ...patch } as Company } : prev));
         showToast('تم حفظ العملية في طابور المزامنة — ستُرفع تلقائياً عند عودة الاتصال', 4000);
+        return true;
       } else {
         setData((prev) => (prev ? { ...prev, company: res.company } : prev));
         if (msg) showToast(msg);
+        return true;
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'فشل التحديث');
+      return false;
     }
   };
 
@@ -1637,7 +1640,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                             type="button"
                             onClick={() => setEditingVisit(v)}
                             aria-label="تعديل الزيارة"
-                            className="p-1.5 rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -1654,7 +1657,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                               }
                             }}
                             aria-label="حذف الزيارة"
-                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1696,7 +1699,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                             type="button"
                             onClick={() => setEditingCall(cl)}
                             aria-label="تعديل المكالمة"
-                            className="p-1.5 rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -1713,7 +1716,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                               }
                             }}
                             aria-label="حذف المكالمة"
-                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1877,7 +1880,7 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           company={company}
           onClose={() => setShowEditCompany(false)}
           onSave={async (patch) => {
-            await patchCompany(patch, 'تم تحديث بيانات الشركة ✓');
+            return await patchCompany(patch, 'تم تحديث بيانات الشركة ✓');
           }}
           onDelete={async () => {
             if (!(await confirm({ title: 'حذف الشركة نهائياً', message: `هل أنت متأكد من حذف «${company.name_display}» وكل مكالماتها وزياراتها وجهات اتصالها؟ لا يمكن التراجع.`, confirmText: 'حذف نهائي', danger: true }))) {

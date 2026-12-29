@@ -7,7 +7,7 @@ import { CALL_OUTCOME_LABELS, JEDDAH_DISTRICTS, VISIT_OUTCOME_LABELS } from '../
 interface EditCompanyModalProps {
   company: Company;
   onClose: () => void;
-  onSave: (patch: Partial<Company>) => Promise<void>;
+  onSave: (patch: Partial<Company>) => Promise<boolean>;
   onDelete: () => Promise<void>;
 }
 
@@ -36,7 +36,7 @@ export function EditCompanyModal({ company, onClose, onSave, onDelete }: EditCom
     setSaving(true);
     try {
       const nextDisplay = form.name_ar.trim() || form.name_en.trim();
-      await onSave({
+      const ok = await onSave({
         name_ar: form.name_ar.trim() || null,
         name_en: form.name_en.trim() || null,
         name_display: nextDisplay,
@@ -51,7 +51,7 @@ export function EditCompanyModal({ company, onClose, onSave, onDelete }: EditCom
         whatsapp_url: form.whatsapp_url.trim() || null,
         careers_url: form.careers_url.trim() || null,
       });
-      onClose();
+      if (ok) onClose();
     } finally {
       setSaving(false);
     }

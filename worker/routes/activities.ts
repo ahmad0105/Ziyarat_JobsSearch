@@ -426,7 +426,11 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
   return c.json({ id, pipeline_status: nextStatus }, 201);
 });
 
-async function recomputeCompanyActivityState(db: D1Database, companyId: string): Promise<{ pipeline_status: string; last_contact_at: string | null }> {
+async function recomputeCompanyActivityState(
+  db: D1Database,
+  companyId: string,
+  followUpPatch?: { set: boolean; value: string | null }
+): Promise<{ pipeline_status: string; last_contact_at: string | null }> {
   const [callsRes, visitsRes, msgsRes] = await db.batch([
     db.prepare(`SELECT outcome, appointment_at, called_at FROM calls WHERE company_id = ? ORDER BY called_at DESC`).bind(companyId),
     db.prepare(`SELECT outcome, follow_up_date, visited_at FROM visits WHERE company_id = ? ORDER BY visited_at DESC`).bind(companyId),
@@ -459,10 +463,17 @@ async function recomputeCompanyActivityState(db: D1Database, companyId: string):
     nextStatus = 'follow_up';
   }
 
-  await db
-    .prepare(`UPDATE companies SET pipeline_status = ?, last_contact_at = ?, updated_at = ? WHERE id = ?`)
-    .bind(nextStatus, lastContactAt, nowIso(), companyId)
-    .run();
+  if (followUpPatch?.set) {
+    await db
+      .prepare(`UPDATE companies SET pipeline_status = ?, last_contact_at = ?, next_follow_up_at = ?, updated_at = ? WHERE id = ?`)
+      .bind(nextStatus, lastContactAt, followUpPatch.value, nowIso(), companyId)
+      .run();
+  } else {
+    await db
+      .prepare(`UPDATE companies SET pipeline_status = ?, last_contact_at = ?, updated_at = ? WHERE id = ?`)
+      .bind(nextStatus, lastContactAt, nowIso(), companyId)
+      .run();
+  }
 
   return { pipeline_status: nextStatus, last_contact_at: lastContactAt };
 }
@@ -513,7 +524,14 @@ activitiesRouter.patch('/companies/:id/calls/:callId', async (c) => {
     await db.prepare(`UPDATE calls SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`).bind(...params).run();
   }
 
-  const state = await recomputeCompanyActivityState(db, id);
+  const apptPatch =
+    'appointment_at' in body
+      ? {
+          set: true,
+          value: typeof body.appointment_at === 'string' && body.appointment_at.trim() ? body.appointment_at.trim() : null,
+        }
+      : undefined;
+  const state = await recomputeCompanyActivityState(db, id, apptPatch);
   const call = await db.prepare(`SELECT * FROM calls WHERE id = ?`).bind(callId).first();
   return c.json({ call, ...state });
 });
@@ -659,7 +677,14 @@ activitiesRouter.patch('/companies/:id/visits/:visitId', async (c) => {
     await db.prepare(`UPDATE visits SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`).bind(...params).run();
   }
 
-  const state = await recomputeCompanyActivityState(db, id);
+  const followPatch =
+    'follow_up_date' in body
+      ? {
+          set: true,
+          value: typeof body.follow_up_date === 'string' && body.follow_up_date.trim() ? body.follow_up_date.trim() : null,
+        }
+      : undefined;
+  const state = await recomputeCompanyActivityState(db, id, followPatch);
   const visit = await db.prepare(`SELECT * FROM visits WHERE id = ?`).bind(visitId).first();
   return c.json({ visit, ...state });
 });
