@@ -40,6 +40,93 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'success' | 'error' } | null>(null);
+  const [kwPreviewLoading, setKwPreviewLoading] = useState(false);
+  const [kwApplying, setKwApplying] = useState(false);
+  const [kwIncludeOverridden, setKwIncludeOverridden] = useState(false);
+  const [kwIncludeWithActivity, setKwIncludeWithActivity] = useState(false);
+  const [kwMatches, setKwMatches] = useState<
+    Array<{
+      id: string;
+      name_display: string;
+      company_class: string;
+      district: string | null;
+      category: string | null;
+      class_override: number;
+      has_activity: boolean;
+      matched_keywords: string[];
+    }> | null
+  >(null);
+  const [kwSelectedIds, setKwSelectedIds] = useState<Set<string>>(new Set());
+
+  const handlePreviewExcludeKeywords = async () => {
+    setKwPreviewLoading(true);
+    try {
+      const res = await apiFetch<{
+        matches: Array<{
+          id: string;
+          name_display: string;
+          company_class: string;
+          district: string | null;
+          category: string | null;
+          class_override: number;
+          has_activity: boolean;
+          matched_keywords: string[];
+        }>;
+        total: number;
+      }>('/api/companies/exclude-by-keywords/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          keywords: keywordsText.exclude,
+          include_overridden: kwIncludeOverridden,
+          include_with_activity: kwIncludeWithActivity,
+        }),
+      });
+      setKwMatches(res.matches);
+      setKwSelectedIds(new Set(res.matches.map((m) => m.id)));
+      if (res.matches.length === 0) {
+        toastSuccess('لا توجد شركات نشطة مطابقة لكلمات الاستبعاد الحالية');
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر معاينة كلمات الاستبعاد');
+    } finally {
+      setKwPreviewLoading(false);
+    }
+  };
+
+  const handleApplyExcludeKeywords = async () => {
+    if (!kwMatches) return;
+    const chosen = kwMatches.filter((m) => kwSelectedIds.has(m.id));
+    if (chosen.length === 0) {
+      toastError('حدد شركة واحدة على الأقل للاستبعاد');
+      return;
+    }
+    if (
+      !(await confirm({
+        title: 'استبعاد شركات بالكلمات المفتاحية',
+        message: `سيتم نقل ${chosen.length} شركة إلى قائمة «المستبعدة» (إخفاء آمن بدون حذف — يمكن استرجاع أي شركة لاحقاً). متابعة؟`,
+        confirmText: `استبعاد ${chosen.length} شركة`,
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    setKwApplying(true);
+    try {
+      const res = await apiFetch<{ excluded: number }>('/api/companies/exclude-by-keywords/apply', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: chosen.map((m) => ({ id: m.id, reason: m.matched_keywords.join(', ') })),
+        }),
+      });
+      toastSuccess(`تم نقل ${res.excluded} شركة إلى «المستبعدة» بنجاح ✓`);
+      setKwMatches(null);
+      setKwSelectedIds(new Set());
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'تعذر تنفيذ الاستبعاد');
+    } finally {
+      setKwApplying(false);
+    }
+  };
 
   useEffect(() => {
     if (!restoring) return;
@@ -326,8 +413,126 @@ export function SettingsPage() {
             rows={2}
             value={keywordsText.exclude}
             onChange={(e) => setKeywordsText({ ...keywordsText, exclude: e.target.value })}
+            placeholder="مثال: صيانة جوالات، أحبار، كاميرات مراقبة، مقهى إنترنت، قطع غيار"
             className="w-full p-3 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 text-xs"
           />
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-stone-500">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={kwIncludeOverridden}
+                  onChange={(e) => setKwIncludeOverridden(e.target.checked)}
+                  className="w-4 h-4 rounded"
+                />
+                <span>شمل المعدّلة يدوياً</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={kwIncludeWithActivity}
+                  onChange={(e) => setKwIncludeWithActivity(e.target.checked)}
+                  className="w-4 h-4 rounded"
+                />
+                <span>شمل من عليها تواصل</span>
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={kwPreviewLoading || !keywordsText.exclude.trim()}
+              onClick={handlePreviewExcludeKeywords}
+              className="touch-target px-3.5 rounded-xl bg-red-50 dark:bg-red-950/60 hover:bg-red-100 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 text-xs font-bold disabled:opacity-50"
+            >
+              {kwPreviewLoading ? 'جارٍ الفحص...' : 'معاينة الشركات المطابقة للاستبعاد'}
+            </button>
+          </div>
+
+          {kwMatches && (
+            <div className="mt-3 p-3 rounded-xl bg-red-50/40 dark:bg-red-950/20 border border-red-200 dark:border-red-900/60 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-red-800 dark:text-red-300">
+                  النتائج المطابقة: {kwMatches.length} شركة (المحدد: {kwSelectedIds.size})
+                </span>
+                {kwMatches.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setKwSelectedIds(new Set(kwMatches.map((m) => m.id)))}
+                      className="text-[11px] underline text-stone-600 dark:text-stone-300"
+                    >
+                      تحديد الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKwSelectedIds(new Set())}
+                      className="text-[11px] underline text-stone-600 dark:text-stone-300"
+                    >
+                      إلغاء الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKwMatches(null)}
+                      className="text-[11px] text-stone-500"
+                    >
+                      إغلاق
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {kwMatches.length === 0 ? (
+                <p className="text-xs text-stone-500 py-1">لا توجد شركات مطابقة للكلمات الحالية.</p>
+              ) : (
+                <>
+                  <div className="max-h-60 overflow-y-auto divide-y divide-red-100 dark:divide-red-900/40 bg-white dark:bg-stone-900 rounded-xl border border-stone-200 dark:border-stone-800 px-2.5">
+                    {kwMatches.map((m) => (
+                      <label key={m.id} className="py-2 flex items-start gap-2 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={kwSelectedIds.has(m.id)}
+                          onChange={(e) => {
+                            setKwSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(m.id);
+                              else next.delete(m.id);
+                              return next;
+                            });
+                          }}
+                          className="w-4 h-4 rounded mt-0.5 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="font-bold truncate">{m.name_display}</div>
+                          <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-1.5">
+                            <span>فئة {m.company_class}</span>
+                            {m.district && <span>· {m.district}</span>}
+                            {m.category && <span>· {m.category}</span>}
+                            {m.has_activity && <span className="text-amber-700 dark:text-amber-400 font-medium">· عليها تواصل</span>}
+                          </div>
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {m.matched_keywords.map((kw) => (
+                              <span key={kw} className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 font-medium">
+                                {kw}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={kwApplying || kwSelectedIds.size === 0}
+                      onClick={handleApplyExcludeKeywords}
+                      className="touch-target px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {kwApplying ? 'جارٍ الاستبعاد...' : `نقل ${kwSelectedIds.size} شركة إلى «المستبعدة»`}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

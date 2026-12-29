@@ -3,6 +3,7 @@ import qrcode from 'qrcode-generator';
 import { Check, Copy, Download, MessageCircle, QrCode, X } from 'lucide-react';
 import type { CvVersion, UserProfile } from '../../shared/types';
 import { normalizeSaudiPhone } from '../../shared/utils';
+import { useBodyScrollLock } from '../lib/scrollLock';
 
 interface QrHandshakeModalProps {
   onClose: () => void;
@@ -48,6 +49,7 @@ export function QrHandshakeModal({
 }: QrHandshakeModalProps) {
   const [tab, setTab] = useState<'cv' | 'whatsapp'>(cv && !cv.is_revoked ? 'cv' : 'whatsapp');
   const [copied, setCopied] = useState(false);
+  useBodyScrollLock(true);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

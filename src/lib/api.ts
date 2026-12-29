@@ -1,3 +1,5 @@
+import { getSaudiPhoneValidation, normalizeSaudiPhone } from '../../shared/utils';
+
 export class ApiError extends Error {
   status: number;
   data: unknown;
@@ -245,12 +247,23 @@ const JEDDAH_DISTRICT_PATTERNS: [string, RegExp][] = [
 
 export function parsePastedText(text: string) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const phones = Array.from(
-    new Set(
-      (text.match(/(?:\+?966|00966|0)?(?:5\d{8}|1[1-7]\d{7}|9200\d{5}|800\d{7})/g) ?? [])
-        .map((p) => p.replace(/\s+/g, ''))
-    )
-  );
+  const rawPhones = text.match(
+    /(?:\+966|00966|966)[\s\-().]*[15]\d(?:[\s\-().]*\d){7}|(?<!\d)0[15]\d(?:[\s\-().]*\d){7}(?!\d)|(?<!\d)(?:9200|800)(?:[\s\-().]*\d){5,7}(?!\d)|\+\d{1,3}[\s\-().]*(?:\d[\s\-().]*){7,12}/g
+  ) ?? [];
+  const seenPhones = new Set<string>();
+  const phones: string[] = [];
+  const invalidPhones: { value: string; reason: string }[] = [];
+  for (const raw of rawPhones) {
+    const norm = normalizeSaudiPhone(raw);
+    if (!norm || seenPhones.has(norm)) continue;
+    seenPhones.add(norm);
+    const v = getSaudiPhoneValidation(norm);
+    if (v.valid) {
+      phones.push(norm);
+    } else {
+      invalidPhones.push({ value: norm, reason: v.reason ?? 'رقم غير صالح' });
+    }
+  }
   const emails = Array.from(
     new Set((text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []).map((e) => e.toLowerCase()))
   );
@@ -296,6 +309,7 @@ export function parsePastedText(text: string) {
   return {
     suggestedName,
     phones,
+    invalidPhones,
     emails,
     website: nonMapsWebsite,
     crNumber: crMatch?.[0] ?? '',

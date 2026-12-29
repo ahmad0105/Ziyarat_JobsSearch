@@ -3,6 +3,7 @@ import type { WorkerEnv } from '../auth';
 import {
   classifySaudiPhone,
   extractDomain,
+  getSaudiPhoneValidation,
   haversineKm,
   normalizeSaudiPhone,
   normalizeText,
@@ -764,6 +765,12 @@ companiesRouter.post('/', async (c) => {
         .filter((p): p is string => Boolean(p))
     )
   );
+  for (const ph of normPhones) {
+    const v = getSaudiPhoneValidation(ph);
+    if (!v.valid) {
+      return c.json({ error: `رقم الهاتف غير صالح (${ph}): ${v.reason ?? 'صيغة غير معتمدة'}` }, 400);
+    }
+  }
   const normEmails = Array.from(
     new Set(
       emailsRaw
@@ -1269,13 +1276,13 @@ companiesRouter.patch('/:id', async (c) => {
     return c.json({ ok: true });
   }
 
-  // Recompute name_normalized if any name changed
+// --- Recompute name_normalized cleanly without duplication ---
   if ('name_ar' in body || 'name_en' in body || 'name_display' in body) {
     const na = ('name_ar' in body ? String(body.name_ar ?? '') : existing.name_ar ?? '');
     const ne = ('name_en' in body ? String(body.name_en ?? '') : existing.name_en ?? '');
     const nd = ('name_display' in body ? String(body.name_display ?? '') : existing.name_display ?? '') || na || ne;
     updates.push(`name_normalized = ?`);
-    params.push(normalizeText(`${na} ${ne} ${nd}`));
+    params.push(buildDedupNormalizedName(na, ne, nd));
   }
 
   updates.push(`edited_fields = ?`, `updated_at = ?`);
@@ -1308,6 +1315,10 @@ companiesRouter.post('/:id/contacts', async (c) => {
   if (contactType === 'phone') {
     const norm = normalizeSaudiPhone(rawVal);
     if (!norm) return c.json({ error: 'صيغة رقم الهاتف غير صحيحة (استخدم صيغة سعودية مثل 05XXXXXXXX أو +966...)' }, 400);
+    const v = getSaudiPhoneValidation(norm);
+    if (!v.valid) {
+      return c.json({ error: `رقم الهاتف غير صالح: ${v.reason ?? 'صيغة غير معتمدة'}` }, 400);
+    }
     value = norm;
     phoneType = classifySaudiPhone(norm);
   } else {
@@ -1393,6 +1404,10 @@ companiesRouter.patch('/:id/contacts/:contactId', async (c) => {
       const normalized = normalizeSaudiPhone(rawVal);
       if (!normalized) {
         return c.json({ error: 'صيغة رقم الهاتف غير صحيحة' }, 400);
+      }
+      const v = getSaudiPhoneValidation(normalized);
+      if (!v.valid) {
+        return c.json({ error: `رقم الهاتف غير صالح: ${v.reason ?? 'صيغة غير معتمدة'}` }, 400);
       }
       updates.push(`value = ?`, `phone_type = ?`);
       params.push(normalized, classifySaudiPhone(normalized));
@@ -1484,4 +1499,163 @@ companiesRouter.delete('/:id/contacts/:contactId', async (c) => {
     .bind(contactId, companyId)
     .run();
   return c.json({ deleted: true });
+});
+
+// --- Exclude Companies by Keywords (Preview + Apply, never deletes rows) ---
+interface KwCandidateRow {
+  id: string;
+  name_display: string;
+  name_normalized: string | null;
+  category: string | null;
+  specialty: string | null;
+  notes: string | null;
+  address: string | null;
+  domain: string | null;
+  district: string | null;
+  company_class: string;
+  class_override: number;
+  calls_cnt: number;
+  visits_cnt: number;
+  interviews_cnt: number;
+}
+
+async function resolveExcludeKeywords(db: D1Database, input?: unknown): Promise<string[]> {
+  let rawList: string[] = [];
+  if (Array.isArray(input)) {
+    rawList = input.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean);
+  } else if (typeof input === 'string' && input.trim()) {
+    rawList = input.split(/[,،\n]+/).map((x) => x.trim()).filter(Boolean);
+  } else {
+    const row = await db.prepare(`SELECT value FROM settings WHERE key = 'filter_keywords'`).first<{ value: string }>();
+    if (row?.value) {
+      try {
+        const parsed = JSON.parse(row.value) as { exclude?: string[] };
+        if (Array.isArray(parsed.exclude)) rawList = parsed.exclude.map((x) => String(x).trim()).filter(Boolean);
+      } catch {
+        rawList = [];
+      }
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const kw of rawList) {
+    const norm = normalizeText(kw);
+    if (norm.length < 2 || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(kw);
+  }
+  return out.slice(0, 80);
+}
+
+function matchExcludeKeywords(row: KwCandidateRow, keywords: { raw: string; norm: string }[]): string[] {
+  const haystack = normalizeText(
+    [row.name_display, row.name_normalized, row.category, row.specialty, row.address, row.domain, row.notes]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (!haystack) return [];
+  const padded = ` ${haystack} `;
+  const hits: string[] = [];
+  for (const kw of keywords) {
+    // Match short words (<=3 chars) as whole words to prevent false positives like "cat" inside "education"
+    const isHit = kw.norm.length <= 3 ? padded.includes(` ${kw.norm} `) : haystack.includes(kw.norm);
+    if (isHit) hits.push(kw.raw);
+  }
+  return hits;
+}
+
+companiesRouter.post('/exclude-by-keywords/preview', async (c) => {
+  const body = await c.req.json<{
+    keywords?: string[] | string;
+    include_overridden?: boolean;
+    include_with_activity?: boolean;
+  }>();
+  const db = c.env.DB;
+  const rawKeywords = await resolveExcludeKeywords(db, body.keywords);
+  if (rawKeywords.length === 0) {
+    return c.json({ keywords: [], matches: [], total: 0 });
+  }
+  const keywords = rawKeywords.map((raw) => ({ raw, norm: normalizeText(raw) }));
+
+  const res = await db
+    .prepare(
+      `SELECT c.id, c.name_display, c.name_normalized, c.category, c.specialty, c.notes, c.address,
+              c.domain, c.district, c.company_class, COALESCE(c.class_override, 0) AS class_override,
+              (SELECT COUNT(*) FROM calls cl WHERE cl.company_id = c.id) AS calls_cnt,
+              (SELECT COUNT(*) FROM visits v WHERE v.company_id = c.id) AS visits_cnt,
+              (SELECT COUNT(*) FROM interviews i WHERE i.company_id = c.id) AS interviews_cnt
+       FROM companies c
+       WHERE c.company_class != 'excluded'`
+    )
+    .all<KwCandidateRow>();
+
+  const includeOverridden = Boolean(body.include_overridden);
+  const includeWithActivity = Boolean(body.include_with_activity);
+  const matches: Array<{
+    id: string;
+    name_display: string;
+    company_class: string;
+    district: string | null;
+    category: string | null;
+    class_override: number;
+    has_activity: boolean;
+    matched_keywords: string[];
+  }> = [];
+
+  for (const row of res.results) {
+    if (!includeOverridden && row.class_override === 1) continue;
+    const hasActivity = row.calls_cnt + row.visits_cnt + row.interviews_cnt > 0;
+    if (!includeWithActivity && hasActivity) continue;
+    const matched = matchExcludeKeywords(row, keywords);
+    if (matched.length > 0) {
+      matches.push({
+        id: row.id,
+        name_display: row.name_display,
+        company_class: row.company_class,
+        district: row.district,
+        category: row.category,
+        class_override: row.class_override,
+        has_activity: hasActivity,
+        matched_keywords: matched,
+      });
+    }
+  }
+
+  return c.json({ keywords: rawKeywords, matches: matches.slice(0, 100), total: matches.length });
+});
+
+companiesRouter.post('/exclude-by-keywords/apply', async (c) => {
+  const body = await c.req.json<{
+    items?: Array<{ id: string; reason?: string }>;
+  }>();
+  const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+  if (items.length === 0) return c.json({ error: 'لا توجد شركات محددة للاستبعاد' }, 400);
+
+  const db = c.env.DB;
+  const now = nowIso();
+  const stmts = items
+    .filter((x) => typeof x.id === 'string' && x.id.trim())
+    .map((x) =>
+      db
+        .prepare(
+          `UPDATE companies
+           SET company_class = 'excluded',
+               filter_reason = ?,
+               updated_at = ?
+           WHERE id = ? AND company_class != 'excluded'`
+        )
+        .bind(
+          `keyword_exclude: ${(typeof x.reason === 'string' ? x.reason.trim() : '').slice(0, 120) || 'manual'}`,
+          now,
+          x.id.trim()
+        )
+    );
+
+  if (stmts.length === 0) return c.json({ error: 'لا توجد شركات صالحة' }, 400);
+  let excluded = 0;
+  for (let i = 0; i < stmts.length; i += 35) {
+    const res = await db.batch(stmts.slice(i, i + 35));
+    for (const r of res) excluded += r.meta?.changes ?? 0;
+  }
+  return c.json({ ok: true, excluded });
 });

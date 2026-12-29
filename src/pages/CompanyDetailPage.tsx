@@ -45,6 +45,7 @@ import { useToast } from '../components/ToastConfirm';
 import type {
   AccessType,
   CallOutcome,
+  CallRecord,
   Company,
   CompanyClass,
   CvVersion,
@@ -55,6 +56,7 @@ import type {
   PipelineStatus,
   UserProfile,
   VisitOutcome,
+  VisitRecord,
 } from '../../shared/types';
 import {
   ACCESS_TYPE_LABELS,
@@ -74,6 +76,8 @@ import {
   renderTemplate,
 } from '../../shared/utils';
 import { CompanyPhase3Tools } from '../components/CompanyPhase3Tools';
+import { EditCallModal, EditCompanyModal, EditVisitModal } from '../components/company/CompanyModals';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import type { CardApplyPayload } from '../lib/cardParser';
 
 interface CompanyDetailPageProps {
@@ -86,7 +90,7 @@ interface CompanyDetailPageProps {
 let sharedCache: SharedCompanyAssets | null = null;
 
 export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabel = 'الشركات', onBack }: CompanyDetailPageProps) {
-  const { confirm, toastError } = useToast();
+  const { confirm, toastError, toastSuccess } = useToast();
   const [data, setData] = useState<DetailData | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
@@ -97,8 +101,11 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
   const [briefFields, setBriefFields] = useState({ work_hours: '', referred_by: '', careers_url: '' });
   const [photoBusy, setPhotoBusy] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [showEditCompany, setShowEditCompany] = useState(false);
+  const [editingCall, setEditingCall] = useState<CallRecord | null>(null);
+  const [editingVisit, setEditingVisit] = useState<VisitRecord | null>(null);
   const [postCallSuggestion, setPostCallSuggestion] = useState<{ label: string; tab: SubTab } | null>(null);
+  useBodyScrollLock(Boolean(lightboxPhoto) || showEditCompany || Boolean(editingCall) || Boolean(editingVisit));
 
   // Add Contact form
   const [showAddContact, setShowAddContact] = useState(false);
@@ -184,9 +191,8 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
   const [outBody, setOutBody] = useState('');
   const [outMissing, setOutMissing] = useState<string[]>([]);
 
-  const showToast = (msg: string, durationMs = 3000) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), durationMs);
+  const showToast = (msg: string, _durationMs = 3000) => {
+    toastSuccess(msg);
   };
 
   const loadAll = async (forceRefreshShared = false) => {
@@ -734,14 +740,8 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
 
   return (
     <div className="space-y-4">
-      {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-medium shadow-lg">
-          {toast}
-        </div>
-      )}
-
       {/* Top Back + Actions */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={onBack}
@@ -750,18 +750,28 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           <ArrowRight className="w-4 h-4" />
           <span>{backLabel}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => patchCompany({ do_not_contact: company.do_not_contact ? 0 : 1 }, company.do_not_contact ? 'تم إلغاء عدم التواصل' : 'تم تفعيل عدم التواصل')}
-          className={`touch-target px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border ${
-            company.do_not_contact
-              ? 'bg-red-600 text-white border-red-600'
-              : 'border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
-          }`}
-        >
-          <Ban className="w-3.5 h-3.5" />
-          <span>{company.do_not_contact ? 'ممنوع التواصل ✓' : 'عدم التواصل'}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowEditCompany(true)}
+            className="touch-target px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>تعديل البيانات</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => patchCompany({ do_not_contact: company.do_not_contact ? 0 : 1 }, company.do_not_contact ? 'تم إلغاء عدم التواصل' : 'تم تفعيل عدم التواصل')}
+            className={`touch-target px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border ${
+              company.do_not_contact
+                ? 'bg-red-600 text-white border-red-600'
+                : 'border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+            }`}
+          >
+            <Ban className="w-3.5 h-3.5" />
+            <span>{company.do_not_contact ? 'ممنوع التواصل ✓' : 'عدم التواصل'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Company Header Card */}
@@ -1621,7 +1631,34 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                         <span className="font-bold text-emerald-800 dark:text-emerald-300">
                           📍 زيارة: {VISIT_OUTCOME_LABELS[v.outcome] ?? v.outcome} {v.cv_handed ? '· تم تسليم السيرة' : ''}
                         </span>
-                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(v.visited_at)}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-stone-500">{formatRiyadhDateTime(v.visited_at)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingVisit(v)}
+                            aria-label="تعديل الزيارة"
+                            className="p-1.5 rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!(await confirm({ title: 'حذف الزيارة', message: 'حذف هذه الزيارة؟ ستُعاد حالة الشركة تلقائياً.', confirmText: 'حذف', danger: true }))) return;
+                              try {
+                                await apiFetch(`/api/companies/${companyId}/visits/${v.id}`, { method: 'DELETE' });
+                                toastSuccess('تم حذف الزيارة وتحديث الحالة ✓');
+                                await loadAll();
+                              } catch (err) {
+                                toastError(err instanceof Error ? err.message : 'تعذر حذف الزيارة');
+                              }
+                            }}
+                            aria-label="حذف الزيارة"
+                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       {v.met_person && <div className="text-xs">قابلت: {v.met_person} {v.met_role ? `(${v.met_role})` : ''}</div>}
                       {v.tech_stack && <div className="text-xs text-stone-600 dark:text-stone-300">التقنيات: {v.tech_stack}</div>}
@@ -1653,7 +1690,34 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
                         <span className="font-bold text-sky-800 dark:text-sky-300">
                           📞 مكالمة: {CALL_OUTCOME_LABELS[cl.outcome] ?? cl.outcome}
                         </span>
-                        <span className="text-stone-500 shrink-0">{formatRiyadhDateTime(cl.called_at)}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-stone-500">{formatRiyadhDateTime(cl.called_at)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCall(cl)}
+                            aria-label="تعديل المكالمة"
+                            className="p-1.5 rounded-lg text-stone-500 hover:bg-white/70 dark:hover:bg-stone-800"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!(await confirm({ title: 'حذف المكالمة', message: 'حذف هذه المكالمة؟ ستُعاد حالة الشركة تلقائياً.', confirmText: 'حذف', danger: true }))) return;
+                              try {
+                                await apiFetch(`/api/companies/${companyId}/calls/${cl.id}`, { method: 'DELETE' });
+                                toastSuccess('تم حذف المكالمة وتحديث الحالة ✓');
+                                await loadAll();
+                              } catch (err) {
+                                toastError(err instanceof Error ? err.message : 'تعذر حذف المكالمة');
+                              }
+                            }}
+                            aria-label="حذف المكالمة"
+                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       {cl.contact_person && <div className="text-xs">المتحدث: {cl.contact_person} {cl.contact_role ? `(${cl.contact_role})` : ''}</div>}
                       {cl.notes && <p className="text-xs text-stone-600 dark:text-stone-300">{cl.notes}</p>}
@@ -1805,6 +1869,70 @@ export function CompanyDetailPage({ companyId, initialTab = 'overview', backLabe
           onToggleConsent={handleToggleConsent}
           showToast={showToast}
           onReload={loadAll}
+        />
+      )}
+
+      {showEditCompany && (
+        <EditCompanyModal
+          company={company}
+          onClose={() => setShowEditCompany(false)}
+          onSave={async (patch) => {
+            await patchCompany(patch, 'تم تحديث بيانات الشركة ✓');
+          }}
+          onDelete={async () => {
+            if (!(await confirm({ title: 'حذف الشركة نهائياً', message: `هل أنت متأكد من حذف «${company.name_display}» وكل مكالماتها وزياراتها وجهات اتصالها؟ لا يمكن التراجع.`, confirmText: 'حذف نهائي', danger: true }))) {
+              return;
+            }
+            try {
+              await apiFetch(`/api/companies/${companyId}`, { method: 'DELETE' });
+              clearDraft(`call:${companyId}`);
+              clearDraft(`visit:${companyId}`);
+              toastSuccess('تم حذف الشركة ✓');
+              onBack();
+            } catch (err) {
+              toastError(err instanceof Error ? err.message : 'تعذر حذف الشركة');
+            }
+          }}
+        />
+      )}
+
+      {editingCall && (
+        <EditCallModal
+          call={editingCall}
+          onClose={() => setEditingCall(null)}
+          onSave={async (patch) => {
+            try {
+              await apiFetch(`/api/companies/${companyId}/calls/${editingCall.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify(patch),
+              });
+              toastSuccess('تم تعديل المكالمة وتحديث الحالة ✓');
+              await loadAll();
+            } catch (err) {
+              toastError(err instanceof Error ? err.message : 'تعذر تعديل المكالمة');
+              throw err;
+            }
+          }}
+        />
+      )}
+
+      {editingVisit && (
+        <EditVisitModal
+          visit={editingVisit}
+          onClose={() => setEditingVisit(null)}
+          onSave={async (patch) => {
+            try {
+              await apiFetch(`/api/companies/${companyId}/visits/${editingVisit.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify(patch),
+              });
+              toastSuccess('تم تعديل الزيارة وتحديث الحالة ✓');
+              await loadAll();
+            } catch (err) {
+              toastError(err instanceof Error ? err.message : 'تعذر تعديل الزيارة');
+              throw err;
+            }
+          }}
         />
       )}
 

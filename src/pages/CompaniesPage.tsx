@@ -21,6 +21,7 @@ import {
 import { apiFetch, parseCsv, parsePastedText, loadDraft, saveDraft, clearDraft, ApiError } from '../lib/api';
 import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { DedupModal } from '../components/DedupModal';
 import { CallSprintModal } from '../components/CallSprintModal';
 import { GlobalCardScanTab } from '../components/GlobalCardScanTab';
@@ -94,7 +95,8 @@ export function CompaniesPage({
   onConsumedOpenAdd,
   onConsumedFilter,
 }: CompaniesPageProps) {
-  const { confirm } = useToast();
+  const { confirm, toastSuccess, toastInfo } = useToast();
+  const showToast = (msg: string) => toastSuccess(msg);
   const initialSaved = useRef(loadSavedFilters()).current;
   const [items, setItems] = useState<Company[]>([]);
   const [total, setTotal] = useState(0);
@@ -160,17 +162,12 @@ export function CompaniesPage({
   const [addSaving, setAddSaving] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [dupWarning, setDupWarning] = useState<{ id: string; name_display: string }[] | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
-  };
 
   // CSV Import Modal, Dedup, Call Sprint & Warm Pipeline View
   const [showImport, setShowImport] = useState(false);
   const [showDedup, setShowDedup] = useState(false);
   const [showCallSprint, setShowCallSprint] = useState(false);
+  useBodyScrollLock(showAdd || showImport || showDedup);
   const [viewMode, setViewMode] = useState<'list' | 'pipeline'>('list');
   const [warmItems, setWarmItems] = useState<Company[]>([]);
   const [warmLoading, setWarmLoading] = useState(false);
@@ -329,12 +326,17 @@ export function CompaniesPage({
 
   const handleParsePaste = () => {
     const parsed = parsePastedText(pasteText);
+    if (parsed.invalidPhones.length > 0) {
+      toastInfo(`تم استبعاد ${parsed.invalidPhones.length} رقم غير صالح (${parsed.invalidPhones.map((x) => x.value).join(', ')})`);
+    }
     setAddForm((prev) => ({
       ...prev,
       name_ar: /[\u0600-\u06ff]/.test(parsed.suggestedName) ? parsed.suggestedName : prev.name_ar,
       name_en: !/[\u0600-\u06ff]/.test(parsed.suggestedName) ? parsed.suggestedName : prev.name_en,
       phone: parsed.phones[0] ?? prev.phone,
+      extra_phones: parsed.phones.slice(1),
       email: parsed.emails[0] ?? prev.email,
+      extra_emails: parsed.emails.slice(1),
       website: parsed.website || prev.website,
       cr_number: parsed.crNumber || prev.cr_number,
       district: parsed.district || prev.district,
@@ -508,12 +510,6 @@ export function CompaniesPage({
 
   return (
     <div className="space-y-4">
-      {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-medium shadow-lg">
-          {toast}
-        </div>
-      )}
-
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -1242,8 +1238,16 @@ export function CompaniesPage({
 
       {/* Add Company Modal (Manual + Quick Paste) */}
       {showAdd && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white dark:bg-stone-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowAdd(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 shadow-xl"
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-lg">إضافة شركة جديدة</h3>
               <button type="button" onClick={() => setShowAdd(false)} className="touch-target flex items-center justify-center rounded-xl">
@@ -1527,8 +1531,18 @@ export function CompaniesPage({
 
       {/* CSV Import Modal */}
       {showImport && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white dark:bg-stone-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-4 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            if (!importProgress?.running) setShowImport(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 shadow-xl"
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-lg">استيراد companies.csv</h3>
               <button

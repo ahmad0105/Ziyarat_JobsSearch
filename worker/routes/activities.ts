@@ -426,10 +426,104 @@ activitiesRouter.post('/companies/:id/calls', async (c) => {
   return c.json({ id, pipeline_status: nextStatus }, 201);
 });
 
+async function recomputeCompanyActivityState(db: D1Database, companyId: string): Promise<{ pipeline_status: string; last_contact_at: string | null }> {
+  const [callsRes, visitsRes, msgsRes] = await db.batch([
+    db.prepare(`SELECT outcome, appointment_at, called_at FROM calls WHERE company_id = ? ORDER BY called_at DESC`).bind(companyId),
+    db.prepare(`SELECT outcome, follow_up_date, visited_at FROM visits WHERE company_id = ? ORDER BY visited_at DESC`).bind(companyId),
+    db.prepare(`SELECT sent_at FROM messages WHERE company_id = ? ORDER BY sent_at DESC LIMIT 1`).bind(companyId),
+  ]);
+
+  const calls = callsRes.results as Array<{ outcome: string; appointment_at: string | null; called_at: string }>;
+  const visits = visitsRes.results as Array<{ outcome: string; follow_up_date: string | null; visited_at: string }>;
+  const msgs = msgsRes.results as Array<{ sent_at: string }>;
+
+  const timestamps: string[] = [];
+  if (calls[0]?.called_at) timestamps.push(calls[0].called_at);
+  if (visits[0]?.visited_at) timestamps.push(visits[0].visited_at);
+  if (msgs[0]?.sent_at) timestamps.push(msgs[0].sent_at);
+  timestamps.sort((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0));
+  const lastContactAt = timestamps[0] ?? null;
+
+  const nowMs = Date.now();
+  const hasFutureAppt = calls.some((cl) => cl.outcome === 'visit_welcomed' && (!cl.appointment_at || (Date.parse(cl.appointment_at) || 0) >= nowMs));
+  const latestVisit = visits[0];
+  let nextStatus = 'new';
+
+  if (latestVisit) {
+    nextStatus = latestVisit.follow_up_date ? 'follow_up' : 'visited';
+  } else if (hasFutureAppt) {
+    nextStatus = 'visit_scheduled';
+  } else if (calls.length > 0) {
+    nextStatus = 'called';
+  } else if (msgs.length > 0) {
+    nextStatus = 'follow_up';
+  }
+
+  await db
+    .prepare(`UPDATE companies SET pipeline_status = ?, last_contact_at = ?, updated_at = ? WHERE id = ?`)
+    .bind(nextStatus, lastContactAt, nowIso(), companyId)
+    .run();
+
+  return { pipeline_status: nextStatus, last_contact_at: lastContactAt };
+}
+
+activitiesRouter.patch('/companies/:id/calls/:callId', async (c) => {
+  const { id, callId } = c.req.param();
+  const db = c.env.DB;
+  const existing = await db
+    .prepare(`SELECT * FROM calls WHERE id = ? AND company_id = ?`)
+    .bind(callId, id)
+    .first<{ id: string; outcome: string; whatsapp_consent: number }>();
+  if (!existing) return c.json({ error: 'المكالمة غير موجودة' }, 404);
+
+  const body = await c.req.json<Record<string, unknown>>();
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  if ('outcome' in body) {
+    const out = String(body.outcome ?? '');
+    if (!VALID_CALL_OUTCOMES.has(out)) return c.json({ error: 'نتيجة المكالمة غير صالحة' }, 400);
+    updates.push(`outcome = ?`);
+    params.push(out);
+  }
+  if ('contact_person' in body) {
+    updates.push(`contact_person = ?`);
+    params.push(typeof body.contact_person === 'string' ? body.contact_person.trim() || null : null);
+  }
+  if ('contact_role' in body) {
+    updates.push(`contact_role = ?`);
+    params.push(typeof body.contact_role === 'string' ? body.contact_role.trim() || null : null);
+  }
+  if ('appointment_at' in body) {
+    updates.push(`appointment_at = ?`);
+    params.push(typeof body.appointment_at === 'string' && body.appointment_at.trim() ? body.appointment_at.trim() : null);
+  }
+  if ('whatsapp_consent' in body) {
+    const consent = body.whatsapp_consent ? 1 : 0;
+    updates.push(`whatsapp_consent = ?`, `whatsapp_consent_at = ?`);
+    params.push(consent, consent ? nowIso() : null);
+  }
+  if ('notes' in body) {
+    updates.push(`notes = ?`);
+    params.push(typeof body.notes === 'string' ? body.notes.trim() || null : null);
+  }
+
+  if (updates.length > 0) {
+    params.push(callId, id);
+    await db.prepare(`UPDATE calls SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`).bind(...params).run();
+  }
+
+  const state = await recomputeCompanyActivityState(db, id);
+  const call = await db.prepare(`SELECT * FROM calls WHERE id = ?`).bind(callId).first();
+  return c.json({ call, ...state });
+});
+
 activitiesRouter.delete('/companies/:id/calls/:callId', async (c) => {
   const { id, callId } = c.req.param();
-  await c.env.DB.prepare(`DELETE FROM calls WHERE id = ? AND company_id = ?`).bind(callId, id).run();
-  return c.json({ deleted: true });
+  const db = c.env.DB;
+  await db.prepare(`DELETE FROM calls WHERE id = ? AND company_id = ?`).bind(callId, id).run();
+  const state = await recomputeCompanyActivityState(db, id);
+  return c.json({ deleted: true, ...state });
 });
 
 // --- Log a Visit (under 30 seconds!) ---
@@ -516,10 +610,66 @@ activitiesRouter.post('/companies/:id/visits', async (c) => {
   return c.json({ id, pipeline_status: nextStatus }, 201);
 });
 
+activitiesRouter.patch('/companies/:id/visits/:visitId', async (c) => {
+  const { id, visitId } = c.req.param();
+  const db = c.env.DB;
+  const existing = await db
+    .prepare(`SELECT id FROM visits WHERE id = ? AND company_id = ?`)
+    .bind(visitId, id)
+    .first<{ id: string }>();
+  if (!existing) return c.json({ error: 'الزيارة غير موجودة' }, 404);
+
+  const body = await c.req.json<Record<string, unknown>>();
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  if ('outcome' in body) {
+    const out = String(body.outcome ?? '');
+    if (!VALID_VISIT_OUTCOMES.has(out)) return c.json({ error: 'نتيجة الزيارة غير صالحة' }, 400);
+    updates.push(`outcome = ?`);
+    params.push(out);
+  }
+  if ('met_person' in body) {
+    updates.push(`met_person = ?`);
+    params.push(typeof body.met_person === 'string' ? body.met_person.trim() || null : null);
+  }
+  if ('met_role' in body) {
+    updates.push(`met_role = ?`);
+    params.push(typeof body.met_role === 'string' ? body.met_role.trim() || null : null);
+  }
+  if ('tech_stack' in body) {
+    updates.push(`tech_stack = ?`);
+    params.push(typeof body.tech_stack === 'string' ? body.tech_stack.trim() || null : null);
+  }
+  if ('cv_handed' in body) {
+    updates.push(`cv_handed = ?`);
+    params.push(body.cv_handed ? 1 : 0);
+  }
+  if ('notes' in body) {
+    updates.push(`notes = ?`);
+    params.push(typeof body.notes === 'string' ? body.notes.trim() || null : null);
+  }
+  if ('follow_up_date' in body) {
+    updates.push(`follow_up_date = ?`);
+    params.push(typeof body.follow_up_date === 'string' && body.follow_up_date.trim() ? body.follow_up_date.trim() : null);
+  }
+
+  if (updates.length > 0) {
+    params.push(visitId, id);
+    await db.prepare(`UPDATE visits SET ${updates.join(', ')} WHERE id = ? AND company_id = ?`).bind(...params).run();
+  }
+
+  const state = await recomputeCompanyActivityState(db, id);
+  const visit = await db.prepare(`SELECT * FROM visits WHERE id = ?`).bind(visitId).first();
+  return c.json({ visit, ...state });
+});
+
 activitiesRouter.delete('/companies/:id/visits/:visitId', async (c) => {
   const { id, visitId } = c.req.param();
-  await c.env.DB.prepare(`DELETE FROM visits WHERE id = ? AND company_id = ?`).bind(visitId, id).run();
-  return c.json({ deleted: true });
+  const db = c.env.DB;
+  await db.prepare(`DELETE FROM visits WHERE id = ? AND company_id = ?`).bind(visitId, id).run();
+  const state = await recomputeCompanyActivityState(db, id);
+  return c.json({ deleted: true, ...state });
 });
 
 // --- Log an Outreach Message (WhatsApp / Email) ---

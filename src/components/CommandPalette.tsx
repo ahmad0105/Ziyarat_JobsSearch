@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { normalizeText } from '../../shared/utils';
 import type { NavTab } from './Layout';
 
@@ -59,6 +60,7 @@ export function CommandPalette({
   const [loading, setLoading] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  useBodyScrollLock(true);
 
   useEffect(() => {
     inputRef.current?.focus();

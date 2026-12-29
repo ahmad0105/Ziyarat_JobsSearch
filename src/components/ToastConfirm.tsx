@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { useBodyScrollLock } from '../lib/scrollLock';
 
 type ToastKind = 'success' | 'error' | 'info';
 
@@ -39,6 +40,7 @@ export function ToastConfirmProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<(ConfirmOptions & { resolve: (val: boolean) => void }) | null>(null);
   const nextId = useRef(1);
+  useBodyScrollLock(Boolean(confirmState));
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));

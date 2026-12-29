@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, Clock, Flame, Sparkles, TrendingUp, X } from 'lucide-react';
 import { apiFetchWithOfflineQueue } from '../lib/offlineQueue';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { useToast } from './ToastConfirm';
 import { addSaudiBusinessDaysIso } from '../../shared/saudiCalendar';
 import { PIPELINE_LABELS } from '../../shared/utils';
@@ -53,6 +54,7 @@ function deltaBadge(cur: number, prev: number) {
 
 export function WeeklyReviewDrawer({ data, onClose, onOpenCompany, onRescued }: WeeklyReviewDrawerProps) {
   const { toastError } = useToast();
+  useBodyScrollLock(true);
   const [step, setStep] = useState(0);
   const [rescuedIds, setRescuedIds] = useState<string[]>([]);
 

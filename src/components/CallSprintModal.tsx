@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
+import { useBodyScrollLock } from '../lib/scrollLock';
 import { useToast } from './ToastConfirm';
 import type { CallOutcome, Company, UserProfile } from '../../shared/types';
 import { CALL_OUTCOME_LABELS, PHONE_TYPE_LABELS, normalizeSaudiPhone } from '../../shared/utils';
@@ -69,6 +70,7 @@ export function CallSprintModal({
   preferPriority = true,
 }: CallSprintModalProps) {
   const { toastError } = useToast();
+  useBodyScrollLock(true);
   const [source, setSource] = useState<'priority' | 'page'>(preferPriority ? 'priority' : 'page');
   const [priorityQueue, setPriorityQueue] = useState<(Company & { _reasons?: string[]; _score?: number; _waConsent?: number })[]>([]);
   const [priorityLoading, setPriorityLoading] = useState(preferPriority);
