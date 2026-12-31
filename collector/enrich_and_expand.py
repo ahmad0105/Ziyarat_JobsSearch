@@ -148,10 +148,14 @@ REAL_ENGINEERING_STACKS = {
 }
 
 CAREERS_LINK_RE = re.compile(
-    r'href=["\']([^"\']*(?:career|jobs|join-us|hiring|وظائف|التوظيف)[^"\']*)["\']', re.I
+    r'<a\b[^>]+href=["\']([^"\']*(?:career|jobs|join-us|hiring|وظائف|التوظيف)[^"\']*)["\']', re.I
 )
 CONTACT_LINK_RE = re.compile(
-    r'href=["\']([^"\']*(?:contact|اتصل|تواصل)[^"\']*)["\']', re.I
+    r'<a\b[^>]+href=["\']([^"\']*(?:contact|اتصل|تواصل)[^"\']*)["\']', re.I
+)
+BAD_ASSET_URL_RE = re.compile(
+    r"\.(?:css|js|mjs|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|pdf|zip|xml)(?:[?#]|$)|cloudfront\.net/",
+    re.I,
 )
 OG_SITE_NAME_RE = re.compile(
     r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']{2,60})["\']', re.I
@@ -1291,8 +1295,10 @@ def enrich_website(row: dict, force_enrich: bool = False) -> dict:
 
     cm = CAREERS_LINK_RE.search(html)
     if cm:
-        row["careers_url"] = urllib.parse.urljoin(target, cm.group(1).strip())
-        row["hiring_signal"] = "active"
+        cand_c = urllib.parse.urljoin(target, cm.group(1).strip())
+        if not BAD_ASSET_URL_RE.search(cand_c):
+            row["careers_url"] = cand_c
+            row["hiring_signal"] = "active"
 
     if SWE_KEYWORD_RE.search(html):
         row["has_developers"] = "yes"

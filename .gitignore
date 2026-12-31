@@ -24,6 +24,7 @@ collector/*.csv
 collector/*.geojson
 collector/*.state
 collector/*.json
+collector/*.sql
 collector/.env
 !collector/env.example
 backup-*.sql

@@ -963,6 +963,8 @@ companiesRouter.post('/import-chunk', async (c) => {
 
     const cls = VALID_CLASSES.has((r.class || '').trim()) ? (r.class || '').trim() : 'B';
     const category = (r.category || '').trim() || null;
+    const specialty = (r.specialty || '').trim() || null;
+    const workHours = (r.work_hours || '').trim() || null;
     const district = (r.district || '').trim() || null;
     const crNumber = (r.cr_number || '').trim() || null;
     const address = (r.address || '').trim() || null;
@@ -998,7 +1000,7 @@ companiesRouter.post('/import-chunk', async (c) => {
     const isArabicName = /[\u0600-\u06ff]/.test(name);
     const nameAr = isArabicName ? name : null;
     const nameEn = !isArabicName ? name : null;
-    const nameNorm = normalizeText(name);
+    const nameNorm = buildDedupNormalizedName(nameAr, nameEn, name);
 
     const existing =
       (sourceId ? existingMap.get(sourceId) : undefined) ??
@@ -1020,7 +1022,9 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextNameDisplay = editedSet.has('name_display') ? existing.name_display : name;
       const nextNameAr = editedSet.has('name_ar') ? existing.name_ar : (existing.name_ar || nameAr);
       const nextNameEn = editedSet.has('name_en') ? existing.name_en : (existing.name_en || nameEn);
-      const nextCategory = editedSet.has('category') ? existing.category : category;
+      const nextCategory = editedSet.has('category') ? existing.category : (category || existing.category);
+      const nextSpecialty = editedSet.has('specialty') ? existing.specialty : (specialty || existing.specialty);
+      const nextWorkHours = editedSet.has('work_hours') ? existing.work_hours : (workHours || existing.work_hours);
       const nextClass = editedSet.has('company_class') || existing.class_override ? existing.company_class : cls;
       const nextAddress = editedSet.has('address') ? existing.address : (address || existing.address);
       const nextCr = editedSet.has('cr_number') ? existing.cr_number : (existing.cr_number || crNumber);
@@ -1042,14 +1046,14 @@ companiesRouter.post('/import-chunk', async (c) => {
       const nextWhatsapp = editedSet.has('whatsapp_url') ? (existing.whatsapp_url ?? null) : (whatsappUrl || existing.whatsapp_url || null);
       const nextMobileApp = editedSet.has('has_mobile_app') ? (existing.has_mobile_app ?? 0) : (hasMobileApp || existing.has_mobile_app ? 1 : 0);
       const nextEngProof = editedSet.has('engineering_proof') ? (existing.engineering_proof ?? null) : (engineeringProof || existing.engineering_proof || null);
-      const nextNorm = normalizeText(`${nextNameAr ?? ''} ${nextNameEn ?? ''} ${nextNameDisplay}`);
+      const nextNorm = buildDedupNormalizedName(nextNameAr, nextNameEn, nextNameDisplay);
 
       stmts.push(
         db
           .prepare(
             `UPDATE companies SET
               name_ar = ?, name_en = ?, name_display = ?, name_normalized = ?,
-              category = ?, company_class = ?, cr_number = ?, district = ?, address = ?, lat = ?, lng = ?,
+              category = ?, specialty = ?, work_hours = ?, company_class = ?, cr_number = ?, district = ?, address = ?, lat = ?, lng = ?,
               website = ?, domain = ?, has_developers = ?, careers_url = ?,
               detected_tech_stack = ?, hiring_signal = ?, hub_building = ?, floor_suite = ?,
               fit_score = ?, score_reason = ?, ats_platform = ?, linkedin_url = ?,
@@ -1061,7 +1065,7 @@ companiesRouter.post('/import-chunk', async (c) => {
           )
           .bind(
             nextNameAr, nextNameEn, nextNameDisplay, nextNorm,
-            nextCategory, nextClass, nextCr, nextDistrict, nextAddress, nextLat, nextLng,
+            nextCategory, nextSpecialty, nextWorkHours, nextClass, nextCr, nextDistrict, nextAddress, nextLat, nextLng,
             nextWebsite, nextDomain, nextHasDev, nextCareers,
             nextStack, nextHiringSig, nextHub, nextFloor,
             nextFitScore, nextScoreReason, nextAts, nextLinkedin,
@@ -1077,7 +1081,7 @@ companiesRouter.post('/import-chunk', async (c) => {
         db
           .prepare(
             `INSERT INTO companies (
-              id, name_ar, name_en, name_display, name_normalized, category,
+              id, name_ar, name_en, name_display, name_normalized, category, specialty, work_hours,
               company_class, filter_reason, cr_number, district, address, lat, lng, coords_source,
               website, domain, has_developers, careers_url, detected_tech_stack,
               hiring_signal, hub_building, floor_suite,
@@ -1085,10 +1089,10 @@ companiesRouter.post('/import-chunk', async (c) => {
               has_mobile_app, engineering_proof, import_batch_id,
               pipeline_status, confidence, low_confidence,
               source_type, source_url, source_id, fetched_at, edited_fields, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
           )
           .bind(
-            companyId, nameAr, nameEn, name, nameNorm, category,
+            companyId, nameAr, nameEn, name, nameNorm, category, specialty, workHours,
             cls, filterReason, crNumber, district, address, lat, lng, lat !== null ? sourceType : null,
             primaryWebsite, domain, hasDevVal, careersUrl, detectedStack,
             hiringSigVal, hubBuilding, floorSuite,
@@ -1104,7 +1108,7 @@ companiesRouter.post('/import-chunk', async (c) => {
     // Contacts (INSERT OR IGNORE so we never clobber user-edited contact owner/consent, and never duplicate is_primary)
     const phones = splitMulti(r.phones)
       .map((p) => normalizeSaudiPhone(p))
-      .filter((p): p is string => Boolean(p));
+      .filter((p): p is string => Boolean(p && getSaudiPhoneValidation(p).valid));
     for (let i = 0; i < Math.min(phones.length, 4); i++) {
       const ph = phones[i];
       stmts.push(
