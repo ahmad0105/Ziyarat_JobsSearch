@@ -25,6 +25,9 @@ export const DEFAULT_FILTER_KEYWORDS: FilterKeywordsConfig = {
   exclude: [
     'mobile phone', 'phone repair', 'cctv', 'internet cafe', 'toner',
     'صيانة جوالات', 'جوالات', 'كاميرات مراقبة', 'مقهى انترنت', 'أحبار',
+    'ألمنيوم', 'مقاولات', 'حديد', 'عقارية', 'شاليهات', 'كرفان', 'فندق', 'hotel',
+    'مستشفى', 'عيادة', 'auto care', 'سيارات', 'طباعة', 'خطاط', 'لوحات اعلانية',
+    'أكاديمية', 'تدريب', 'دورات', 'جامعة', 'كلية', 'مدرسة', 'school', 'university',
   ],
 };
 

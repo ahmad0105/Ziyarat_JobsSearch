@@ -510,9 +510,9 @@ phase3Router.get('/places/locate-stats', async (c) => {
   const [countsRes, usageRes] = await db.batch([
     db.prepare(
       `SELECT
-         SUM(CASE WHEN company_class != 'excluded' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_total,
-         SUM(CASE WHEN company_class = 'A' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_a,
-         SUM(CASE WHEN company_class = 'B' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_b,
+         SUM(CASE WHEN company_class != 'excluded' AND COALESCE(access_type, 'unknown') != 'remote_only' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_total,
+         SUM(CASE WHEN company_class = 'A' AND COALESCE(access_type, 'unknown') != 'remote_only' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_a,
+         SUM(CASE WHEN company_class = 'B' AND COALESCE(access_type, 'unknown') != 'remote_only' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_b,
          SUM(CASE WHEN company_class != 'excluded' AND coords_source = 'google_places' AND coords_expires_at > ? AND coords_expires_at <= ? THEN 1 ELSE 0 END) AS expiring_soon,
          SUM(CASE WHEN company_class != 'excluded' AND place_id IS NOT NULL AND place_id != '' THEN 1 ELSE 0 END) AS with_place_id
        FROM companies`
@@ -569,14 +569,16 @@ phase3Router.post('/places/batch-locate', async (c) => {
     await saveUnmatchedPlaceIds(db, unmatched);
   }
 
-  // Pull a pool larger than limit so we can filter out previously unmatched IDs cleanly
-  const classFilter = onlyClassA ? `AND company_class = 'A'` : `AND company_class != 'excluded'`;
+  // Pull a pool larger than limit so we can filter out previously unmatched IDs cleanly (skip remote_only!)
+  const classFilter = onlyClassA
+    ? `AND company_class = 'A' AND COALESCE(access_type, 'unknown') != 'remote_only'`
+    : `AND company_class != 'excluded' AND COALESCE(access_type, 'unknown') != 'remote_only'`;
   const coordCond = refreshExpiring
     ? `(lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?))`
     : `(lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?))`;
   const targetRes = await db
     .prepare(
-      `SELECT id, name_display, company_class, district, address, place_id, fit_score
+      `SELECT id, name_display, name_en, domain, company_class, district, address, place_id, fit_score
        FROM companies
        WHERE ${coordCond} ${classFilter}
        ORDER BY
@@ -589,6 +591,8 @@ phase3Router.post('/places/batch-locate', async (c) => {
     .all<{
       id: string;
       name_display: string;
+      name_en: string | null;
+      domain: string | null;
       company_class: string;
       district: string | null;
       address: string | null;
@@ -670,13 +674,20 @@ phase3Router.post('/places/batch-locate', async (c) => {
         continue;
       }
 
-      // Text Search Pro (5,000 free/mo): id, displayName, formattedAddress, location, businessStatus
+      // Text Search Pro (5,000 free/mo): prefer clean English/parenthetical alias when available for better Google Maps recall
       const okQuota = await consumeQuota(db, 'places_text_search_pro');
       if (!okQuota) {
         quotaStopped = true;
         break;
       }
-      const queryName = co.name_display.replace(/\|\|/g, ' ').trim();
+      const parenAlias = co.name_display.match(/\(([^)]+)\)/)?.[1]?.trim() ?? '';
+      const cleanMain = co.name_display.replace(/\|\|/g, ' ').replace(/\([^)]*\)/g, ' ').trim();
+      const queryName =
+        parenAlias && /^[A-Za-z0-9\s.&-]+$/.test(parenAlias) && parenAlias.length >= 3
+          ? parenAlias
+          : co.name_en && /^[A-Za-z0-9\s.&-]+$/.test(co.name_en.trim())
+            ? co.name_en.trim()
+            : cleanMain || co.name_display;
       const textQuery = [queryName, co.district, 'جدة'].filter(Boolean).join(' ');
       const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
         method: 'POST',

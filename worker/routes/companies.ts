@@ -72,6 +72,9 @@ const VALID_HIRING_SIGNALS = new Set(['active', 'none', 'unknown']);
 const VALID_HAS_DEV = new Set(['yes', 'no', 'unknown']);
 const VALID_PHONE_TYPES = new Set(['mobile', 'landline', 'unified', 'toll_free', 'other']);
 
+const PHONE_PRIORITY_ORDER = `CASE cc.phone_type WHEN 'mobile' THEN 0 WHEN 'landline' THEN 1 WHEN 'unified' THEN 2 WHEN 'toll_free' THEN 3 ELSE 4 END`;
+const EMAIL_PRIORITY_ORDER = `CASE WHEN (LOWER(cc.value) LIKE 'hr@%' OR LOWER(cc.value) LIKE 'career%@%' OR LOWER(cc.value) LIKE 'job%@%' OR LOWER(cc.value) LIKE 'talent%@%' OR LOWER(cc.value) LIKE 'recruit%@%' OR LOWER(cc.value) LIKE 'hiring%@%') AND LOWER(cc.value) NOT LIKE '%@gmail.com' AND LOWER(cc.value) NOT LIKE '%@hotmail.com' AND LOWER(cc.value) NOT LIKE '%@yahoo.com' AND LOWER(cc.value) NOT LIKE '%@outlook.com' THEN 0 WHEN LOWER(cc.value) LIKE '%@gmail.com' OR LOWER(cc.value) LIKE '%@hotmail.com' OR LOWER(cc.value) LIKE '%@yahoo.com' OR LOWER(cc.value) LIKE '%@outlook.com' OR LOWER(cc.value) LIKE '%@live.com' OR LOWER(cc.value) LIKE '%@icloud.com' THEN 2 ELSE 1 END`;
+
 // --- Lightweight Map Pins (replaces 6x50 paginated fetches on MapPage) ---
 companiesRouter.get('/map-pins', async (c) => {
   const db = c.env.DB;
@@ -88,13 +91,14 @@ companiesRouter.get('/map-pins', async (c) => {
         c.fit_score,
         c.lat, c.lng, c.next_follow_up_at, c.last_contact_at,
         (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
-         ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone,
+         ORDER BY ${PHONE_PRIORITY_ORDER}, cc.is_primary DESC LIMIT 1) as primary_phone,
         (SELECT cc.phone_type FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
-         ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC LIMIT 1) as primary_phone_type,
+         ORDER BY ${PHONE_PRIORITY_ORDER}, cc.is_primary DESC LIMIT 1) as primary_phone_type,
         (SELECT cc.value FROM company_contacts cc WHERE cc.company_id = c.id AND cc.contact_type = 'email'
-         ORDER BY cc.is_primary DESC LIMIT 1) as primary_email
+         ORDER BY ${EMAIL_PRIORITY_ORDER}, cc.is_primary DESC LIMIT 1) as primary_email
        FROM companies c
        WHERE c.company_class IN ('A', 'B')
+         AND COALESCE(c.access_type, 'unknown') != 'remote_only'
          AND c.lat IS NOT NULL AND c.lng IS NOT NULL
          AND (COALESCE(c.coords_source, '') != 'google_places' OR c.coords_expires_at IS NULL OR c.coords_expires_at > ?)
        ORDER BY CASE c.company_class WHEN 'A' THEN 0 ELSE 1 END, c.updated_at DESC
@@ -207,7 +211,8 @@ companiesRouter.get('/meta', async (c) => {
         COUNT(*) as total,
         SUM(CASE WHEN company_class = 'A' THEN 1 ELSE 0 END) as class_a,
         SUM(CASE WHEN company_class = 'B' THEN 1 ELSE 0 END) as class_b,
-        SUM(CASE WHEN company_class = 'excluded' THEN 1 ELSE 0 END) as class_excluded
+        SUM(CASE WHEN company_class = 'excluded' THEN 1 ELSE 0 END) as class_excluded,
+        SUM(CASE WHEN company_class = 'excluded' AND filter_reason LIKE 'pending_contact:%' THEN 1 ELSE 0 END) as pending_contact
       FROM companies
     `),
   ]);
@@ -215,7 +220,7 @@ companiesRouter.get('/meta', async (c) => {
   return c.json({
     districts: (districtsRes.results as { district: string }[]).map((r) => r.district),
     specialties: (specialtiesRes.results as { specialty: string }[]).map((r) => r.specialty),
-    counts: (countsRes.results[0] as Record<string, number>) ?? { total: 0, class_a: 0, class_b: 0, class_excluded: 0 },
+    counts: (countsRes.results[0] as Record<string, number>) ?? { total: 0, class_a: 0, class_b: 0, class_excluded: 0, pending_contact: 0 },
   });
 });
 
@@ -249,6 +254,8 @@ companiesRouter.get('/', async (c) => {
 
   if (cls === 'active') {
     where.push(`c.company_class IN ('A', 'B')`);
+  } else if (cls === 'pending_contact') {
+    where.push(`c.company_class = 'excluded' AND c.filter_reason LIKE 'pending_contact:%'`);
   } else if (VALID_CLASSES.has(cls)) {
     where.push(`c.company_class = ?`);
     params.push(cls);
@@ -489,9 +496,23 @@ companiesRouter.get('/', async (c) => {
 
     items = items.map((item) => {
       const cts = byCompany.get(item.id) ?? [];
-      const phones = cts.filter((x) => x.contact_type === 'phone');
-      const emails = cts.filter((x) => x.contact_type === 'email');
-      const mobileFirst = phones.find((p) => p.phone_type === 'mobile') ?? phones[0];
+      const phoneRank = (pt: PhoneType | null | undefined) =>
+        pt === 'mobile' ? 0 : pt === 'landline' ? 1 : pt === 'unified' ? 2 : pt === 'toll_free' ? 3 : 4;
+      const freeDoms = /@(?:gmail|hotmail|yahoo|outlook|live|icloud)\.com$/i;
+      const hireRe = /^(?:hr|careers?|jobs?|talent|recruit|hiring)@/i;
+      const emailRank = (val: string) => {
+        const v = val.toLowerCase();
+        if (hireRe.test(v) && !freeDoms.test(v)) return 0;
+        if (!freeDoms.test(v)) return 1;
+        return 2;
+      };
+      const phones = cts
+        .filter((x) => x.contact_type === 'phone')
+        .sort((a, b) => phoneRank(a.phone_type) - phoneRank(b.phone_type) || b.is_primary - a.is_primary);
+      const emails = cts
+        .filter((x) => x.contact_type === 'email')
+        .sort((a, b) => emailRank(a.value) - emailRank(b.value) || b.is_primary - a.is_primary);
+      const mobileFirst = phones[0];
       const phoneTypes = Array.from(
         new Set(phones.map((p) => p.phone_type).filter((t): t is PhoneType => Boolean(t)))
       );

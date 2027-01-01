@@ -672,6 +672,7 @@ export function CompaniesPage({
           { id: 'active', label: 'النشطة (A+B)' },
           { id: 'A', label: 'فئة A' },
           { id: 'B', label: 'فئة B' },
+          { id: 'pending_contact', label: 'ناقصة التواصل' },
           { id: 'excluded', label: 'المستبعدة' },
         ].map((tab) => (
           <button

@@ -402,25 +402,25 @@ statsRouter.get('/priority', async (c) => {
         (
           SELECT cc.value FROM company_contacts cc
           WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
-          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
+          ORDER BY CASE cc.phone_type WHEN 'mobile' THEN 0 WHEN 'landline' THEN 1 WHEN 'unified' THEN 2 WHEN 'toll_free' THEN 3 ELSE 4 END, cc.is_primary DESC, cc.created_at ASC
           LIMIT 1
         ) AS primary_phone,
         (
           SELECT cc.phone_type FROM company_contacts cc
           WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
-          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
+          ORDER BY CASE cc.phone_type WHEN 'mobile' THEN 0 WHEN 'landline' THEN 1 WHEN 'unified' THEN 2 WHEN 'toll_free' THEN 3 ELSE 4 END, cc.is_primary DESC, cc.created_at ASC
           LIMIT 1
         ) AS primary_phone_type,
         COALESCE((
           SELECT cc.whatsapp_consent FROM company_contacts cc
           WHERE cc.company_id = c.id AND cc.contact_type = 'phone'
-          ORDER BY CASE WHEN cc.phone_type = 'mobile' THEN 0 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
+          ORDER BY CASE cc.phone_type WHEN 'mobile' THEN 0 WHEN 'landline' THEN 1 WHEN 'unified' THEN 2 WHEN 'toll_free' THEN 3 ELSE 4 END, cc.is_primary DESC, cc.created_at ASC
           LIMIT 1
         ), 0) AS primary_whatsapp_consent,
         (
           SELECT cc.value FROM company_contacts cc
           WHERE cc.company_id = c.id AND cc.contact_type = 'email'
-          ORDER BY cc.is_primary DESC, cc.created_at ASC
+          ORDER BY CASE WHEN (LOWER(cc.value) LIKE 'hr@%' OR LOWER(cc.value) LIKE 'career%@%' OR LOWER(cc.value) LIKE 'job%@%' OR LOWER(cc.value) LIKE 'talent%@%' OR LOWER(cc.value) LIKE 'recruit%@%' OR LOWER(cc.value) LIKE 'hiring%@%') AND LOWER(cc.value) NOT LIKE '%@gmail.com' AND LOWER(cc.value) NOT LIKE '%@hotmail.com' AND LOWER(cc.value) NOT LIKE '%@yahoo.com' AND LOWER(cc.value) NOT LIKE '%@outlook.com' THEN 0 WHEN LOWER(cc.value) LIKE '%@gmail.com' OR LOWER(cc.value) LIKE '%@hotmail.com' OR LOWER(cc.value) LIKE '%@yahoo.com' OR LOWER(cc.value) LIKE '%@outlook.com' OR LOWER(cc.value) LIKE '%@live.com' OR LOWER(cc.value) LIKE '%@icloud.com' THEN 2 ELSE 1 END, cc.is_primary DESC, cc.created_at ASC
           LIMIT 1
         ) AS primary_email,
         (
