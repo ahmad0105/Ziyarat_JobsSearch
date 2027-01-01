@@ -18,6 +18,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import { useToast } from '../components/ToastConfirm';
+import { PlacesBatchSyncCard } from '../components/PlacesBatchSyncCard';
 import { loadLastKnownGeo, requestCurrentPosition } from '../lib/geo';
 import { buildMultiStopGoogleMapsUrl, optimizeRoute } from '../lib/ics';
 import type { MapPin as MapPinItem, PipelineStatus } from '../../shared/types';
@@ -172,6 +173,7 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
   const effectiveKey = getEnvMapsKey();
 
   const [companies, setCompanies] = useState<MapPinItem[]>([]);
+  const [showPlacesSync, setShowPlacesSync] = useState(false);
   const [loggingStopId, setLoggingStopId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -628,8 +630,15 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight">خريطة الشركات</h2>
-          <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400">
-            {loading ? 'جارٍ تحميل الإحداثيات...' : `${filtered.length} شركة بإحداثيات جغرافية في جدة`}
+          <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400 flex flex-wrap items-center gap-2">
+            <span>{loading ? 'جارٍ تحميل الإحداثيات...' : `${filtered.length} شركة بإحداثيات جغرافية في جدة`}</span>
+            <button
+              type="button"
+              onClick={() => setShowPlacesSync((v) => !v)}
+              className="text-xs font-medium text-teal-700 dark:text-teal-400 underline underline-offset-2"
+            >
+              {showPlacesSync ? 'إخفاء المزامنة' : 'تثبيت المواقع الناقصة'}
+            </button>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -664,6 +673,11 @@ export function MapPage({ onOpenCompany, initialStartTour, onConsumedStartTour }
           </button>
         </div>
       </div>
+
+      {/* Collapsible Google Places Batch Sync Panel */}
+      {showPlacesSync && (
+        <PlacesBatchSyncCard compact onSynced={() => fetchGeocodedCompanies()} />
+      )}
 
       {/* Active Tour Mode Panel */}
       {tourMode && (

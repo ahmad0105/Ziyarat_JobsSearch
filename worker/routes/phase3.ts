@@ -5,16 +5,124 @@ import {
   getSaudiPhoneValidation,
   haversineKm,
   normalizeSaudiPhone,
+  normalizeText,
 } from '../../shared/utils';
 import type { Company, CompanyContact, PhoneType } from '../../shared/types';
 
 export const phase3Router = new Hono<{ Bindings: WorkerEnv }>();
 
 const QUOTA_LIMITS = {
-  places_text_search: { daily: 30, monthly: null as number | null },
-  places_details: { daily: 30, monthly: 900 },
+  places_text_search: { daily: 30, monthly: 800 },
+  places_text_search_pro: { daily: 250, monthly: 4000 }, // Google Pro free tier: 5,000/mo
+  places_details_essentials: { daily: 250, monthly: 8000 }, // Google Essentials free tier: 10,000/mo
+  places_details: { daily: 30, monthly: 800 }, // Google Enterprise free tier: 1,000/mo
   gemini_card_scan: { daily: 25, monthly: 500 },
 } as const;
+
+const JEDDAH_BBOX = {
+  minLat: 21.2,
+  maxLat: 21.92,
+  minLng: 38.95,
+  maxLng: 39.48,
+};
+
+const MATCH_STOP_WORDS = new Set([
+  'شركة', 'شركه', 'مؤسسة', 'مؤسسه', 'مجموعة', 'مجموعه', 'المحدودة', 'المحدوده',
+  'للتقنية', 'للتقنيه', 'للبرمجيات', 'لتقنية', 'وتقنية', 'المعلومات', 'التقنية',
+  'الرقمية', 'الحديثة', 'العالمية', 'السعودية', 'جدة', 'جده', 'للاتصالات', 'فرع',
+  'المكتب', 'الرئيسي', 'للحلول', 'للخدمات', 'تطوير', 'تصميم', 'برمجة', 'برمجيات',
+  'وكالة', 'وكاله', 'متجر', 'شخص', 'واحد', 'الشرق', 'الاوسط', 'الأوسط',
+  'co', 'company', 'ltd', 'llc', 'inc', 'corp', 'group', 'holding', 'tech',
+  'technology', 'technologies', 'solutions', 'systems', 'software', 'digital',
+  'services', 'information', 'it', 'saudi', 'arabia', 'jeddah', 'est', 'ksa',
+  'agency', 'media', 'studio', 'studios', 'global', 'international', 'office',
+  'branch', 'head', 'for', 'and', 'the', 'of', 'in', 'middle', 'east',
+]);
+
+function isInsideJeddah(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= JEDDAH_BBOX.minLat &&
+    lat <= JEDDAH_BBOX.maxLat &&
+    lng >= JEDDAH_BBOX.minLng &&
+    lng <= JEDDAH_BBOX.maxLng
+  );
+}
+
+function extractCoreMatchTokens(raw: string): string[] {
+  const norm = normalizeText(raw);
+  if (!norm) return [];
+  return norm
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !MATCH_STOP_WORDS.has(t));
+}
+
+function computePlaceBrandScore(companyName: string, placeName: string): number {
+  const cNorm = normalizeText(companyName.replace(/\([^)]*\)/g, ' '));
+  const pNorm = normalizeText(placeName);
+  if (!cNorm || !pNorm) return 0;
+  if (cNorm === pNorm) return 100;
+  if (cNorm.length >= 4 && pNorm.includes(cNorm)) return 90;
+  if (pNorm.length >= 4 && cNorm.includes(pNorm)) return 85;
+
+  // Also test parenthetical English/Arabic alias separately (e.g. "زووم تك (ZoomTech)")
+  const aliases = Array.from(companyName.matchAll(/\(([^)]+)\)/g)).map((m) => normalizeText(m[1]));
+  for (const al of aliases) {
+    if (al.length >= 3 && (pNorm === al || pNorm.includes(al) || al.includes(pNorm))) {
+      return 88;
+    }
+  }
+
+  const cTokens = extractCoreMatchTokens(companyName);
+  const pTokens = new Set(extractCoreMatchTokens(placeName));
+  if (cTokens.length === 0 || pTokens.size === 0) return 0;
+
+  let hits = 0;
+  for (const tok of cTokens) {
+    if (pTokens.has(tok) || (tok.length >= 4 && pNorm.includes(tok))) {
+      hits++;
+    }
+  }
+  if (hits === 0) return 0;
+  const ratio = hits / Math.min(cTokens.length, 3);
+  if (hits >= 2 || (hits === 1 && cTokens.length === 1 && cTokens[0].length >= 4)) {
+    return Math.round(50 + ratio * 30);
+  }
+  if (hits === 1 && cTokens[0].length >= 5) {
+    return 45;
+  }
+  return 0;
+}
+
+interface RawGooglePlace {
+  id?: string;
+  displayName?: { text?: string; languageCode?: string };
+  formattedAddress?: string;
+  nationalPhoneNumber?: string;
+  internationalPhoneNumber?: string;
+  websiteUri?: string;
+  businessStatus?: string;
+  location?: { latitude?: number; longitude?: number };
+  rating?: number;
+  userRatingCount?: number;
+  regularOpeningHours?: {
+    openNow?: boolean;
+    weekdayDescriptions?: string[];
+  };
+}
+
+function normalizeCandidate(p: RawGooglePlace) {
+  return {
+    place_id: typeof p.id === 'string' ? p.id.trim() : '',
+    displayName: p.displayName?.text ?? null,
+    address: p.formattedAddress ?? null,
+    businessStatus: p.businessStatus ?? null,
+    lat: typeof p.location?.latitude === 'number' ? p.location.latitude : null,
+    lng: typeof p.location?.longitude === 'number' ? p.location.longitude : null,
+  };
+}
 
 type QuotaSku = keyof typeof QUOTA_LIMITS;
 
@@ -37,7 +145,7 @@ function getPacificDateStr(now = new Date()): string {
  */
 async function consumeQuota(db: D1Database, sku: QuotaSku): Promise<boolean> {
   const day = getPacificDateStr();
-  const limits = QUOTA_LIMITS[sku];
+  const limits: { daily: number; monthly: number | null } = QUOTA_LIMITS[sku];
 
   const ensureStmt = db
     .prepare(`INSERT OR IGNORE INTO api_usage (day, sku, count) VALUES (?, ?, 0)`)
@@ -96,7 +204,7 @@ phase3Router.post('/companies/:id/places/match', async (c) => {
     customQuery ||
     [company.name_display, company.district, 'جدة السعودية'].filter(Boolean).join(' ');
 
-  const allowed = await consumeQuota(db, 'places_text_search');
+  const allowed = await consumeQuota(db, 'places_text_search_pro');
   if (!allowed) {
     return c.json(
       { error: 'تم الوصول للحد المسموح (quota reached)', quota_reached: true },
@@ -114,15 +222,18 @@ phase3Router.post('/companies/:id/places/match', async (c) => {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'places.id',
+        'X-Goog-FieldMask':
+          'places.id,places.displayName,places.formattedAddress,places.businessStatus,places.location',
       },
       body: JSON.stringify({
         textQuery,
+        languageCode: 'ar',
+        regionCode: 'SA',
         maxResultCount: 5,
         locationBias: {
           circle: {
             center: { latitude: lat, longitude: lng },
-            radius: 25000.0,
+            radius: 30000.0,
           },
         },
       }),
@@ -135,16 +246,17 @@ phase3Router.post('/companies/:id/places/match', async (c) => {
     return c.json({ error: `فشل طلب Google Places (${res.status})` }, 502);
   }
 
-  const data = (await res.json()) as { places?: Array<{ id?: string }> };
-  const placeIds = Array.from(
-    new Set(
-      (data.places ?? [])
-        .map((p) => (typeof p.id === 'string' ? p.id.trim() : ''))
-        .filter(Boolean)
-    )
-  );
+  const data = (await res.json()) as { places?: RawGooglePlace[] };
+  const seen = new Set<string>();
+  const candidates = (data.places ?? [])
+    .map(normalizeCandidate)
+    .filter((cand) => {
+      if (!cand.place_id || seen.has(cand.place_id)) return false;
+      seen.add(cand.place_id);
+      return true;
+    });
 
-  if (placeIds.length === 0) {
+  if (candidates.length === 0) {
     return c.json({
       matched: false,
       ambiguous: false,
@@ -153,18 +265,18 @@ phase3Router.post('/companies/:id/places/match', async (c) => {
     });
   }
 
-  if (placeIds.length === 1) {
-    const placeId = placeIds[0];
+  if (candidates.length === 1) {
+    const picked = candidates[0];
     await db
       .prepare(`UPDATE companies SET place_id = ?, updated_at = ? WHERE id = ?`)
-      .bind(placeId, nowIso(), id)
+      .bind(picked.place_id, nowIso(), id)
       .run();
 
     return c.json({
       matched: true,
       ambiguous: false,
-      place_id: placeId,
-      candidates: placeIds,
+      place_id: picked.place_id,
+      candidates,
     });
   }
 
@@ -172,7 +284,7 @@ phase3Router.post('/companies/:id/places/match', async (c) => {
     matched: false,
     ambiguous: true,
     place_id: null,
-    candidates: placeIds,
+    candidates,
   });
 });
 
@@ -245,13 +357,13 @@ phase3Router.post('/companies/:id/places/verify', async (c) => {
   let res: Response;
   try {
     res = await fetch(
-      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ar`,
       {
         method: 'GET',
         headers: {
           'X-Goog-Api-Key': apiKey,
           'X-Goog-FieldMask':
-            'id,displayName,nationalPhoneNumber,internationalPhoneNumber,websiteUri,businessStatus,location',
+            'id,displayName,formattedAddress,nationalPhoneNumber,internationalPhoneNumber,websiteUri,businessStatus,location,regularOpeningHours,rating,userRatingCount',
         },
       }
     );
@@ -263,25 +375,31 @@ phase3Router.post('/companies/:id/places/verify', async (c) => {
     return c.json({ error: `فشل طلب تفاصيل المكان (${res.status})` }, 502);
   }
 
-  const raw = (await res.json()) as {
-    id?: string;
-    displayName?: { text?: string; languageCode?: string };
-    nationalPhoneNumber?: string;
-    internationalPhoneNumber?: string;
-    websiteUri?: string;
-    businessStatus?: string;
-    location?: { latitude?: number; longitude?: number };
-  };
+  const raw = (await res.json()) as RawGooglePlace;
 
-  // NEVER copy Google name/phone/website/status into D1. Return live details side-by-side only.
+  // NEVER copy Google name/phone/website/status/hours/rating into D1. Return live details side-by-side only.
   const contacts = contactsRes.results as CompanyContact[];
   const live = {
     id: raw.id ?? placeId,
     displayName: raw.displayName?.text ?? null,
+    formattedAddress: raw.formattedAddress ?? null,
     nationalPhoneNumber: raw.nationalPhoneNumber ?? null,
     internationalPhoneNumber: raw.internationalPhoneNumber ?? null,
     websiteUri: raw.websiteUri ?? null,
     businessStatus: raw.businessStatus ?? null,
+    rating: typeof raw.rating === 'number' ? raw.rating : null,
+    userRatingCount: typeof raw.userRatingCount === 'number' ? raw.userRatingCount : null,
+    openingHours: raw.regularOpeningHours
+      ? {
+          openNow:
+            typeof raw.regularOpeningHours.openNow === 'boolean'
+              ? raw.regularOpeningHours.openNow
+              : null,
+          weekdayDescriptions: Array.isArray(raw.regularOpeningHours.weekdayDescriptions)
+            ? raw.regularOpeningHours.weekdayDescriptions
+            : [],
+        }
+      : null,
     location:
       typeof raw.location?.latitude === 'number' &&
       typeof raw.location?.longitude === 'number'
@@ -354,6 +472,316 @@ phase3Router.post('/companies/:id/places/save-coords', async (c) => {
     lng,
     coords_source: 'google_places',
     coords_expires_at: expiresAt,
+  });
+});
+
+// --- Batch Locate Missing Coordinates via Google Places (Pro / Essentials free tiers only) ---
+async function readUnmatchedPlaceIds(db: D1Database): Promise<Set<string>> {
+  const row = await db
+    .prepare(`SELECT value FROM settings WHERE key = 'places_unmatched_ids'`)
+    .first<{ value: string }>();
+  if (!row?.value) return new Set();
+  try {
+    const parsed = JSON.parse(row.value) as unknown;
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+async function saveUnmatchedPlaceIds(db: D1Database, ids: Set<string>): Promise<void> {
+  const arr = Array.from(ids).slice(-1000);
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('places_unmatched_ids', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .bind(JSON.stringify(arr), nowIso())
+    .run();
+}
+
+phase3Router.get('/places/locate-stats', async (c) => {
+  const db = c.env.DB;
+  const now = nowIso();
+  const soon = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const monthPrefix = `${getPacificDateStr().slice(0, 7)}-%`;
+  const unmatched = await readUnmatchedPlaceIds(db);
+
+  const [countsRes, usageRes] = await db.batch([
+    db.prepare(
+      `SELECT
+         SUM(CASE WHEN company_class != 'excluded' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_total,
+         SUM(CASE WHEN company_class = 'A' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_a,
+         SUM(CASE WHEN company_class = 'B' AND (lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?)) THEN 1 ELSE 0 END) AS missing_b,
+         SUM(CASE WHEN company_class != 'excluded' AND coords_source = 'google_places' AND coords_expires_at > ? AND coords_expires_at <= ? THEN 1 ELSE 0 END) AS expiring_soon,
+         SUM(CASE WHEN company_class != 'excluded' AND place_id IS NOT NULL AND place_id != '' THEN 1 ELSE 0 END) AS with_place_id
+       FROM companies`
+    ).bind(now, now, now, now, soon),
+    db.prepare(
+      `SELECT sku, COALESCE(SUM(count), 0) AS total
+       FROM api_usage
+       WHERE day LIKE ?
+       GROUP BY sku`
+    ).bind(monthPrefix),
+  ]);
+
+  const counts = (countsRes.results[0] ?? {}) as Record<string, number>;
+  const usageMap: Record<string, number> = {};
+  for (const row of usageRes.results as Array<{ sku: string; total: number }>) {
+    usageMap[row.sku] = Number(row.total ?? 0);
+  }
+
+  return c.json({
+    configured: Boolean(c.env.GOOGLE_PLACES_API_KEY?.trim()),
+    missing_total: Number(counts.missing_total ?? 0),
+    missing_a: Number(counts.missing_a ?? 0),
+    missing_b: Number(counts.missing_b ?? 0),
+    expiring_soon: Number(counts.expiring_soon ?? 0),
+    with_place_id: Number(counts.with_place_id ?? 0),
+    unmatched_cached: unmatched.size,
+    monthly_usage: {
+      places_text_search_pro: { used: usageMap.places_text_search_pro ?? 0, limit: QUOTA_LIMITS.places_text_search_pro.monthly },
+      places_details_essentials: { used: usageMap.places_details_essentials ?? 0, limit: QUOTA_LIMITS.places_details_essentials.monthly },
+      places_details: { used: usageMap.places_details ?? 0, limit: QUOTA_LIMITS.places_details.monthly },
+    },
+  });
+});
+
+phase3Router.post('/places/batch-locate', async (c) => {
+  const apiKey = c.env.GOOGLE_PLACES_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json({ error: 'مفتاح Google Places API غير مضبوط في الخادم' }, 503);
+  }
+
+  const body = await c
+    .req.json<{ limit?: number; only_class_a?: boolean; reset_unmatched?: boolean; refresh_expiring?: boolean }>()
+    .catch(() => ({} as { limit?: number; only_class_a?: boolean; reset_unmatched?: boolean; refresh_expiring?: boolean }));
+
+  const limit = Math.max(1, Math.min(15, Number(body.limit ?? 10) || 10));
+  const onlyClassA = Boolean(body.only_class_a);
+  const refreshExpiring = Boolean(body.refresh_expiring);
+  const db = c.env.DB;
+  const now = nowIso();
+  const soon = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const unmatched = body.reset_unmatched ? new Set<string>() : await readUnmatchedPlaceIds(db);
+  if (body.reset_unmatched) {
+    await saveUnmatchedPlaceIds(db, unmatched);
+  }
+
+  // Pull a pool larger than limit so we can filter out previously unmatched IDs cleanly
+  const classFilter = onlyClassA ? `AND company_class = 'A'` : `AND company_class != 'excluded'`;
+  const coordCond = refreshExpiring
+    ? `(lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?))`
+    : `(lat IS NULL OR lng IS NULL OR (coords_source = 'google_places' AND coords_expires_at <= ?))`;
+  const targetRes = await db
+    .prepare(
+      `SELECT id, name_display, company_class, district, address, place_id, fit_score
+       FROM companies
+       WHERE ${coordCond} ${classFilter}
+       ORDER BY
+         CASE WHEN company_class = 'A' THEN 0 ELSE 1 END,
+         CASE WHEN place_id IS NOT NULL AND place_id != '' THEN 0 ELSE 1 END,
+         COALESCE(fit_score, 0) DESC
+       LIMIT 200`
+    )
+    .bind(refreshExpiring ? soon : now)
+    .all<{
+      id: string;
+      name_display: string;
+      company_class: string;
+      district: string | null;
+      address: string | null;
+      place_id: string | null;
+      fit_score: number | null;
+    }>();
+
+  const targets = targetRes.results
+    .filter((r) => Boolean(r.place_id) || !unmatched.has(r.id))
+    .slice(0, limit);
+
+  if (targets.length === 0) {
+    return c.json({
+      processed: 0,
+      located: 0,
+      unmatched: 0,
+      closed: 0,
+      quota_stopped: false,
+      results: [],
+    });
+  }
+
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const dbWrites: D1PreparedStatement[] = [];
+  const results: Array<{
+    id: string;
+    name_display: string;
+    status: 'located' | 'refreshed' | 'unmatched' | 'closed' | 'error';
+    lat?: number;
+    lng?: number;
+    reason?: string;
+  }> = [];
+
+  let located = 0;
+  let unmatchedCount = 0;
+  let closedCount = 0;
+  let quotaStopped = false;
+
+  for (const co of targets) {
+    try {
+      // Fast/cheapest path: company already has a permanent place_id -> Essentials (10,000 free/mo)
+      if (co.place_id?.trim()) {
+        const okQuota = await consumeQuota(db, 'places_details_essentials');
+        if (!okQuota) {
+          quotaStopped = true;
+          break;
+        }
+        const res = await fetch(
+          `https://places.googleapis.com/v1/places/${encodeURIComponent(co.place_id.trim())}`,
+          {
+            method: 'GET',
+            headers: {
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': 'id,location',
+            },
+          }
+        );
+        if (!res.ok) {
+          results.push({ id: co.id, name_display: co.name_display, status: 'error', reason: `HTTP ${res.status}` });
+          continue;
+        }
+        const raw = (await res.json()) as RawGooglePlace;
+        const rLat = raw.location?.latitude;
+        const rLng = raw.location?.longitude;
+        if (typeof rLat === 'number' && typeof rLng === 'number' && isInsideJeddah(rLat, rLng)) {
+          dbWrites.push(
+            db
+              .prepare(
+                `UPDATE companies SET lat = ?, lng = ?, coords_source = 'google_places', coords_expires_at = ?, updated_at = ? WHERE id = ?`
+              )
+              .bind(rLat, rLng, expiresAt, now, co.id)
+          );
+          located++;
+          results.push({ id: co.id, name_display: co.name_display, status: 'refreshed', lat: rLat, lng: rLng });
+        } else {
+          results.push({ id: co.id, name_display: co.name_display, status: 'unmatched', reason: 'إحداثيات خارج جدة' });
+          unmatchedCount++;
+        }
+        continue;
+      }
+
+      // Text Search Pro (5,000 free/mo): id, displayName, formattedAddress, location, businessStatus
+      const okQuota = await consumeQuota(db, 'places_text_search_pro');
+      if (!okQuota) {
+        quotaStopped = true;
+        break;
+      }
+      const queryName = co.name_display.replace(/\|\|/g, ' ').trim();
+      const textQuery = [queryName, co.district, 'جدة'].filter(Boolean).join(' ');
+      const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask':
+            'places.id,places.displayName,places.formattedAddress,places.businessStatus,places.location',
+        },
+        body: JSON.stringify({
+          textQuery,
+          languageCode: 'ar',
+          regionCode: 'SA',
+          maxResultCount: 3,
+          locationBias: {
+            circle: {
+              center: { latitude: 21.5433, longitude: 39.1728 },
+              radius: 30000.0,
+            },
+          },
+        }),
+      });
+      if (!res.ok) {
+        results.push({ id: co.id, name_display: co.name_display, status: 'error', reason: `HTTP ${res.status}` });
+        continue;
+      }
+      const data = (await res.json()) as { places?: RawGooglePlace[] };
+      const places = data.places ?? [];
+
+      let best: { place: RawGooglePlace; score: number } | null = null;
+      for (const p of places) {
+        const pLat = p.location?.latitude;
+        const pLng = p.location?.longitude;
+        if (typeof pLat !== 'number' || typeof pLng !== 'number' || !isInsideJeddah(pLat, pLng)) continue;
+        const sc = computePlaceBrandScore(co.name_display, p.displayName?.text ?? '');
+        if (!best || sc > best.score) best = { place: p, score: sc };
+      }
+
+      if (!best || best.score < 45 || !best.place.id) {
+        unmatched.add(co.id);
+        unmatchedCount++;
+        results.push({
+          id: co.id,
+          name_display: co.name_display,
+          status: 'unmatched',
+          reason: places.length === 0 ? 'لا توجد نتيجة في جدة' : 'عدم تطابق الاسم بدقة',
+        });
+        continue;
+      }
+
+      if (best.place.businessStatus === 'CLOSED_PERMANENTLY') {
+        closedCount++;
+        dbWrites.push(
+          db
+            .prepare(`UPDATE companies SET place_id = ?, updated_at = ? WHERE id = ?`)
+            .bind(best.place.id.trim(), now, co.id)
+        );
+        results.push({
+          id: co.id,
+          name_display: co.name_display,
+          status: 'closed',
+          reason: 'مغلق نهائياً في Google Maps (تم حفظ place_id فقط)',
+        });
+        continue;
+      }
+
+      const bLat = best.place.location!.latitude!;
+      const bLng = best.place.location!.longitude!;
+      // Store ONLY permanent place_id + temporary (30d) lat/lng. NEVER persist Google text fields.
+      dbWrites.push(
+        db
+          .prepare(
+            `UPDATE companies
+             SET place_id = ?, lat = ?, lng = ?, coords_source = 'google_places', coords_expires_at = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(best.place.id.trim(), bLat, bLng, expiresAt, now, co.id)
+      );
+      located++;
+      results.push({
+        id: co.id,
+        name_display: co.name_display,
+        status: 'located',
+        lat: bLat,
+        lng: bLng,
+      });
+    } catch {
+      results.push({ id: co.id, name_display: co.name_display, status: 'error', reason: 'تعذر الاتصال' });
+    }
+  }
+
+  if (dbWrites.length > 0) {
+    for (let i = 0; i < dbWrites.length; i += 35) {
+      await db.batch(dbWrites.slice(i, i + 35));
+    }
+  }
+  await saveUnmatchedPlaceIds(db, unmatched);
+
+  return c.json({
+    processed: results.length,
+    located,
+    unmatched: unmatchedCount,
+    closed: closedCount,
+    quota_stopped: quotaStopped,
+    results,
   });
 });
 

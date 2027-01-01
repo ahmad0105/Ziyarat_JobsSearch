@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Copy, Download, Save, Target, Upload } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useToast } from '../components/ToastConfirm';
+import { PlacesBatchSyncCard } from '../components/PlacesBatchSyncCard';
 import { apiFetchWithOfflineQueue, isQueuedResult } from '../lib/offlineQueue';
 import type { DailyTargets, FilterKeywordsConfig, UserProfile } from '../../shared/types';
 import { getRiyadhTodayDateStr } from '../../shared/utils';
@@ -694,11 +695,14 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Google Places Batch Locate */}
+      <PlacesBatchSyncCard />
+
       {/* API Quota Usage */}
       <section className="p-4 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-2">
         <h3 className="font-bold text-sm">استهلاك حصص الـ API اليومية (توقيت US Pacific)</h3>
         <p className="text-xs text-stone-500">
-          الحدود المحمية: Gemini قراءة الكروت 25/يوم · Text Search 30/يوم · Place Details 30/يوم و900/شهر.
+          الحدود المحمية: Gemini قراءة الكروت 25/يوم · Text Search Pro 250/يوم (4000/شهر) · Place Details Essentials 250/يوم · Enterprise Details 30/يوم (800/شهر).
         </p>
         {usage.length === 0 ? (
           <p className="text-xs text-stone-400 py-2">لا يوجد استهلاك مسجل بعد (0 مكالمة API).</p>
@@ -707,8 +711,10 @@ export function SettingsPage() {
             {usage.map((u) => {
               const skuMeta: Record<string, { label: string; limit: number }> = {
                 gemini_card_scan: { label: 'Gemini قراءة الكروت', limit: 25 },
-                places_text_search: { label: 'Google Text Search', limit: 30 },
-                places_details: { label: 'Google Place Details', limit: 30 },
+                places_text_search: { label: 'Google Text Search (Legacy)', limit: 30 },
+                places_text_search_pro: { label: 'Google Text Search Pro (تثبيت المواقع)', limit: 250 },
+                places_details_essentials: { label: 'Google Essentials (تجديد الإحداثيات)', limit: 250 },
+                places_details: { label: 'Google Place Details Enterprise', limit: 30 },
               };
               const meta = skuMeta[u.sku];
               return (
